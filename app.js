@@ -287,10 +287,6 @@ async function loadMypageHistory() {
 }
 
 profileButton.addEventListener("click", () => openMypage());
-document.getElementById("backToSimulator").addEventListener("click", () => {
-  if (history.state?.page === "mypage" && history.state.fromPage) history.back();
-  else { history.replaceState({ page: "home" }, "", location.pathname + location.search); routeFromLocation(); }
-});
 document.getElementById("adminLink").addEventListener("click", () => { history.pushState({ page: "admin", fromPage: true }, "", location.pathname + location.search + "#admin"); routeFromLocation(); });
 document.getElementById("adminBack").addEventListener("click", () => { history.replaceState({ page: "mypage" }, "", location.pathname + location.search + "#mypage"); routeFromLocation(); });
 
