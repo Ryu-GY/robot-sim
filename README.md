@@ -33,7 +33,7 @@ The Render free web service can spin down when idle. The free Postgres database 
 
 ## Robot character
 
-The simulator draws a small walking tin-can robot from a transparent sprite atlas. Its four rows show front, back, left, and right views; each row has four alternating walk-cycle frames. The canvas selects the nearest heading and advances the walk animation while the robot moves or turns.
+The simulator draws a small walking tin-can robot from a transparent sprite atlas. Its four rows show front, back, left, and right views. Each row starts with an upright idle pose followed by four walk-cycle frames. The canvas blends between idle and walking poses and between neighboring direction views while the robot moves or turns.
 
 ### Character concept
 
@@ -41,7 +41,11 @@ The simulator draws a small walking tin-can robot from a transparent sprite atla
 
 ### Four-direction walk cycle
 
-![Tin-can robot four-direction, four-frame walk-cycle sprite sheet](assets/robot-walk-cycle.png)
+![Tin-can robot four-direction idle and walk-cycle sprite sheet](assets/robot-walk-cycle.png)
+
+### Goal marker
+
+![Metallic battery goal marker matching the robot palette](assets/battery-goal.png)
 
 ## Leaderboard score
 
