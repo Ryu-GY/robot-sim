@@ -313,11 +313,23 @@ async function loadAdminOverview() {
         const removeAccount = document.createElement("button");
         removeAccount.type = "button";
         removeAccount.className = "admin-delete";
-        removeAccount.textContent = "탈퇴 처리";
-        removeAccount.onclick = async () => {
-          const provider = PROVIDER_LABELS[account.provider] || account.provider;
-          if (!window.confirm(provider + " · " + account.account_name + " 계정을 탈퇴 처리할까요? 닉네임과 실행 기록도 모두 삭제되며 복구할 수 없습니다.")) return;
-          removeAccount.disabled = true;
+        removeAccount.textContent = "탈퇴";
+        const confirmation = document.createElement("div");
+        confirmation.className = "admin-account-confirm";
+        confirmation.hidden = true;
+        const accountLabel = document.createElement("span");
+        accountLabel.textContent = (PROVIDER_LABELS[account.provider] || account.provider) + " · " + account.account_name + " 계정의 닉네임·실행 기록이 모두 삭제됩니다.";
+        const confirmAccount = document.createElement("button");
+        confirmAccount.type = "button";
+        confirmAccount.className = "admin-delete";
+        confirmAccount.textContent = "정말 탈퇴";
+        const cancelAccount = document.createElement("button");
+        cancelAccount.type = "button";
+        cancelAccount.textContent = "취소";
+        removeAccount.onclick = () => { removeAccount.hidden = true; confirmation.hidden = false; };
+        cancelAccount.onclick = () => { confirmation.hidden = true; removeAccount.hidden = false; };
+        confirmAccount.onclick = async () => {
+          confirmAccount.disabled = true;
           try {
             const providerId = account.user_id.slice(account.provider.length + 1);
             const res = await fetch(API_BASE + "/admin/accounts/" + encodeURIComponent(account.provider) + "/" + encodeURIComponent(providerId), { method: "DELETE", credentials: "same-origin" });
@@ -326,9 +338,10 @@ async function loadAdminOverview() {
             adminStatus.textContent = "계정과 실행 기록 " + payload.deletedRuns + "개를 삭제했습니다.";
             await loadAdminOverview();
             await refreshLeaderboard();
-          } catch (error) { adminStatus.textContent = error.message; removeAccount.disabled = false; }
+          } catch (error) { adminStatus.textContent = error.message; confirmAccount.disabled = false; }
         };
-        actions.append(removeAccount);
+        confirmation.append(accountLabel, confirmAccount, cancelAccount);
+        actions.append(removeAccount, confirmation);
       } else actions.textContent = "관리자 계정";
       row.append(actions);
       adminAccounts.append(row);
