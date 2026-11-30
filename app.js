@@ -114,12 +114,12 @@ function applyTheme(theme,persist=true){const mode=theme==="neon"?"neon":"midnig
 let savedTheme="midnight";try{savedTheme=localStorage.getItem("roboscript-theme")||"midnight"}catch(_){}applyTheme(savedTheme,false);
 lines();metrics();resize();requestAnimationFrame(tick);
 const boardStyle = document.createElement("style");
-boardStyle.textContent = ".leaderboard{margin:12px 0;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}.lb-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.lb-head small{display:block;color:var(--muted);font:7px var(--mono);letter-spacing:.1em}.lb-head b{display:block;margin-top:3px;font-size:10px}.lb-head button,.lb-submit{border:1px solid var(--line);border-radius:4px;background:var(--surface);color:var(--text);padding:5px 7px;font-size:8px;cursor:pointer}.lb-head button:hover,.lb-submit:hover:not(:disabled){border-color:var(--lime);color:var(--lime)}.lb-input{display:flex;align-items:center;gap:7px;margin-bottom:7px;color:var(--muted);font-size:8px}.lb-input input{min-width:0;width:100px;padding:5px 6px;border:1px solid var(--line);border-radius:4px;background:var(--code-bg);color:var(--text);font-size:9px}.lb-submit{width:100%;margin:0 0 7px;background:var(--lime);color:var(--buttontext);border-color:var(--lime);font-weight:700}.lb-submit:disabled{opacity:.45;cursor:default}.lb-note{display:block;margin:0 0 8px;color:var(--muted);font-size:7px;line-height:1.4}.lb-list,.history-list{list-style:none;margin:0;padding:0}.lb-list li,.history-list li{min-height:22px;display:flex;align-items:center;gap:7px;border-top:1px solid var(--soft);color:var(--text);font-size:8px}.lb-rank{width:17px;color:var(--muted);font:8px var(--mono)}.lb-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lb-score{color:var(--lime);font:9px var(--mono)}.lb-language{padding:2px 4px;border:1px solid var(--line);border-radius:3px;color:var(--muted);font:6px var(--mono);white-space:nowrap}.lb-empty{padding:6px 0;color:var(--muted)!important}.lb-history-head{margin:10px 0 4px;color:var(--muted);font:7px var(--mono);letter-spacing:.09em}.lb-time{color:var(--muted);font:7px var(--mono)}.lb-result{margin-left:auto;color:var(--lime);font-size:7px}.lb-result.fail{color:#b45a67}.lb-status{color:var(--muted);font:7px var(--mono)}";
+boardStyle.textContent = ".leaderboard{margin:12px 0;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}.lb-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.lb-head small{display:block;color:var(--muted);font:7px var(--mono);letter-spacing:.1em}.lb-head b{display:block;margin-top:3px;font-size:10px}.lb-head button,.lb-submit{border:1px solid var(--line);border-radius:4px;background:var(--surface);color:var(--text);padding:5px 7px;font-size:8px;cursor:pointer}.lb-head button:hover,.lb-submit:hover:not(:disabled){border-color:var(--lime);color:var(--lime)}.lb-input{display:flex;align-items:center;gap:7px;margin-bottom:7px;color:var(--muted);font-size:8px}.lb-input input{min-width:0;flex:1;padding:5px 7px;border:1px solid var(--line);border-radius:4px;background:var(--code-bg);color:var(--text);font-size:9px}.lb-submit{width:100%;margin:0 0 7px;background:var(--lime);color:var(--buttontext);border-color:var(--lime);font-weight:700}.lb-submit:disabled{opacity:.45;cursor:default}.lb-note{display:block;margin:0 0 8px;color:var(--muted);font-size:7px;line-height:1.4}.lb-list,.history-list{list-style:none;margin:0;padding:0}.lb-list li,.history-list li{min-height:22px;display:flex;align-items:center;gap:7px;border-top:1px solid var(--soft);color:var(--text);font-size:8px}.lb-rank{width:17px;color:var(--muted);font:8px var(--mono)}.lb-player-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}.lb-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lb-message{overflow:hidden;color:var(--muted);font-size:7px;text-overflow:ellipsis;white-space:nowrap}.lb-score{color:var(--lime);font:9px var(--mono)}.lb-language{padding:2px 4px;border:1px solid var(--line);border-radius:3px;color:var(--muted);font:6px var(--mono);white-space:nowrap}.lb-empty{padding:6px 0;color:var(--muted)!important}.lb-history-head{margin:10px 0 4px;color:var(--muted);font:7px var(--mono);letter-spacing:.09em}.lb-time{color:var(--muted);font:7px var(--mono)}.lb-result{margin-left:auto;color:var(--lime);font-size:7px}.lb-result.fail{color:#b45a67}.lb-status{color:var(--muted);font:7px var(--mono)}";
 document.head.appendChild(boardStyle);
 
 const board = document.createElement("section");
 board.className = "leaderboard";
-board.innerHTML = '<div class="lb-head"><div><small>PLAYER RECORDS</small><b>리더보드</b></div><span id="lbStatus" class="lb-status">연결 확인 중</span><button id="lbRefresh" type="button">새로고침</button></div><label class="lb-input" hidden>계정 <input id="playerName" maxlength="24" value="Pilot" autocomplete="nickname" readonly></label><button id="lbSubmit" class="lb-submit" type="button" disabled hidden>실행 기록 제출</button><small class="lb-note">리더보드는 공개됩니다. 계정 표시 이름·언어·주행 지표가 표시되며, 저장과 개인 기록 조회는 로그인해야 합니다. 제어 코드는 저장하지 않습니다.</small><ol id="lbList" class="lb-list"><li class="lb-empty">기록을 불러오는 중…</li></ol><div class="lb-history-head">내 최근 실행</div><ul id="historyList" class="history-list"><li class="lb-empty">별명을 입력하면 기록을 확인합니다.</li></ul>';
+board.innerHTML = '<div class="lb-head"><div><small>PLAYER RECORDS</small><b>리더보드</b></div><span id="lbStatus" class="lb-status">연결 확인 중</span><button id="lbRefresh" type="button">새로고침</button></div><label class="lb-input" hidden>한 줄 메시지 <input id="playerMessage" maxlength="80" placeholder="기록과 함께 남길 한 줄 (선택)" autocomplete="off"></label><button id="lbSubmit" class="lb-submit" type="button" disabled hidden>실행 기록 제출</button><small class="lb-note">닉네임은 마이페이지에 저장된 이름을 사용합니다. 한 줄 메시지는 실행 기록과 함께 리더보드에 표시됩니다. 제어 코드는 저장하지 않습니다.</small><ol id="lbList" class="lb-list"><li class="lb-empty">기록을 불러오는 중…</li></ol><div class="lb-history-head">내 최근 실행</div><ul id="historyList" class="history-list"><li class="lb-empty">로그인하면 개인 기록을 확인할 수 있습니다.</li></ul>';
 document.querySelector(".objective").insertAdjacentElement("beforebegin", board);
 
 const API_BASE = location.hostname === "localhost" ? "http://localhost:3001/api" : "/api";
@@ -127,7 +127,7 @@ const lbStatus = document.getElementById("lbStatus");
 const lbList = document.getElementById("lbList");
 const historyList = document.getElementById("historyList");
 const submitButton = document.getElementById("lbSubmit");
-const playerInput = document.getElementById("playerName");
+const messageInput = document.getElementById("playerMessage");
 const loginButton = document.getElementById("loginButton");
 const profileButton = document.getElementById("profileButton");
 const mypagePage = document.getElementById("mypagePage");
@@ -170,8 +170,6 @@ async function initializeAuth() {
       loginButton.textContent = "로그아웃";
       loginButton.title = PROVIDER_LABELS[currentUser.provider] + " · " + currentUser.nickname;
       profileButton.title = currentUser.nickname + " 마이페이지";
-      playerInput.value = currentUser.nickname;
-      playerInput.readOnly = true;
     } else {
       loginButton.textContent = "로그인";
       loginButton.removeAttribute("title");
@@ -210,7 +208,6 @@ loginButton.addEventListener("click", async function () {
     loginButton.textContent = "로그인";
     loginButton.removeAttribute("title");
     profileButton.title = "마이페이지";
-    playerInput.readOnly = false;
     history.replaceState({ page: "home" }, "", location.pathname + location.search);
     routeFromLocation();
     await refreshLeaderboard();
@@ -303,7 +300,6 @@ document.getElementById("profileForm").addEventListener("submit", async event =>
     if (!response.ok) throw new Error(data.error || "저장하지 못했습니다.");
     currentUser.nickname = data.nickname;
     currentUser.nicknameConfigured = true;
-    playerInput.value = data.nickname;
     loginButton.title = PROVIDER_LABELS[currentUser.provider] + " · " + data.nickname;
     profileButton.title = data.nickname + " 마이페이지";
     profileMessage.textContent = "닉네임을 저장했습니다.";
@@ -342,7 +338,17 @@ function renderLeaderboard(entries) {
     const language = document.createElement("small");
     language.className = "lb-language";
     language.textContent = LANGUAGE_INFO[entry.language] ? LANGUAGE_INFO[entry.language].label : "JavaScript";
-    row.append(rank, name, language, score);
+    const playerInfo = document.createElement("span");
+    playerInfo.className = "lb-player-info";
+    playerInfo.appendChild(name);
+    if (entry.message) {
+      const message = document.createElement("small");
+      message.className = "lb-message";
+      message.textContent = entry.message;
+      message.title = entry.message;
+      playerInfo.appendChild(message);
+    }
+    row.append(rank, playerInfo, language, score);
     lbList.appendChild(row);
   });
 }
@@ -396,7 +402,6 @@ async function refreshLeaderboard() {
 
 async function refreshHistory() {
   if (!currentUser) return lockLeaderboard();
-  playerInput.value = currentUser.nickname || currentUser.login;
   try {
     const response = await fetch(API_BASE + "/runs?limit=5");
     if (!response.ok) throw new Error("API unavailable");
@@ -416,7 +421,7 @@ async function submitRunRecord() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        player: playerInput.value.trim() || "Pilot",
+        message: messageInput.value.trim(),
         success: s.latestRun.success,
         distancePx: s.latestRun.distancePx,
         durationMs: s.latestRun.durationMs,
@@ -466,5 +471,4 @@ $("reset").addEventListener("click", function () {
 });
 submitButton.addEventListener("click", submitRunRecord);
 $("lbRefresh").addEventListener("click", refreshLeaderboard);
-playerInput.addEventListener("change", refreshHistory);
 initializeAuth();

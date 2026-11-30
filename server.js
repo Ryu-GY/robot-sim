@@ -296,8 +296,8 @@ async function handler(req, res) {
   if (req.method === "GET" && url.pathname === "/api/leaderboard") {
     const limit = Math.min(10, Math.max(1, Number(url.searchParams.get("limit") || 5)));
     const result = await pool.query(
-      "SELECT player_name, language, score, distance_px, duration_ms, collisions, created_at " +
-      "FROM (SELECT DISTINCT ON (COALESCE(user_id, 'legacy:' || LOWER(player_name))) user_id, player_name, language, score, distance_px, duration_ms, collisions, created_at " +
+      "SELECT player_name, message, language, score, distance_px, duration_ms, collisions, created_at " +
+      "FROM (SELECT DISTINCT ON (COALESCE(user_id, 'legacy:' || LOWER(player_name))) user_id, player_name, message, language, score, distance_px, duration_ms, collisions, created_at " +
       "FROM runs WHERE success = TRUE ORDER BY COALESCE(user_id, 'legacy:' || LOWER(player_name)), score DESC, created_at ASC) best " +
       "ORDER BY score DESC, created_at ASC LIMIT $1",
       [limit]
@@ -323,6 +323,11 @@ async function handler(req, res) {
       return;
     }
     const body = await readJson(req);
+    const message = String(body.message || "").trim().replace(/\s+/g, " ");
+    if (message.length > 80) {
+      send(req, res, 400, { ok: false, error: "한 줄 메시지는 80자 이내로 입력해 주세요." });
+      return;
+    }
     const profile = await pool.query("SELECT nickname FROM user_profiles WHERE user_id = $1", [user.id]);
     const player = profile.rows[0]?.nickname || user.login;
     const language = normalizeLanguage(body.language);
@@ -333,10 +338,10 @@ async function handler(req, res) {
     const score = success ? Math.max(0, Math.round(10000 - distance * 1.2 - duration / 1000 * 10 - collisions * 1500)) : 0;
 
     const result = await pool.query(
-      "INSERT INTO runs (user_id, player_name, language, success, score, distance_px, duration_ms, collisions) " +
-      "VALUES ($1, $2, $3, $4, $5, $6, $7, $8) " +
-      "RETURNING id, player_name, language, success, score, distance_px, duration_ms, collisions, created_at",
-      [user.id, player, language, success, score, distance, duration, collisions]
+      "INSERT INTO runs (user_id, player_name, message, language, success, score, distance_px, duration_ms, collisions) " +
+      "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) " +
+      "RETURNING id, player_name, message, language, success, score, distance_px, duration_ms, collisions, created_at",
+      [user.id, player, message, language, success, score, distance, duration, collisions]
     );
     send(req, res, 201, { ok: true, run: result.rows[0] });
     return;
@@ -360,6 +365,7 @@ async function start() {
     "id BIGSERIAL PRIMARY KEY, " +
     "user_id TEXT, " +
     "player_name VARCHAR(24) NOT NULL, " +
+    "message VARCHAR(80), " +
     "language VARCHAR(24) NOT NULL DEFAULT 'javascript', " +
     "success BOOLEAN NOT NULL, " +
     "score INTEGER NOT NULL, " +
@@ -369,7 +375,7 @@ async function start() {
     "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()" +
     ")"
   );
-  await pool.query("ALTER TABLE runs ADD COLUMN IF NOT EXISTS user_id TEXT, ADD COLUMN IF NOT EXISTS language VARCHAR(24) NOT NULL DEFAULT 'javascript'");
+  await pool.query("ALTER TABLE runs ADD COLUMN IF NOT EXISTS user_id TEXT, ADD COLUMN IF NOT EXISTS language VARCHAR(24) NOT NULL DEFAULT 'javascript', ADD COLUMN IF NOT EXISTS message VARCHAR(80)");
   await pool.query("CREATE INDEX IF NOT EXISTS runs_user_created_idx ON runs (user_id, created_at DESC)");
   await pool.query("CREATE TABLE IF NOT EXISTS user_profiles (user_id TEXT PRIMARY KEY, nickname VARCHAR(24) NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
   server.listen(PORT, "0.0.0.0", function () { console.log("RoboScript API listening on port " + PORT); });
