@@ -15,6 +15,50 @@ const pool = new Pool({
 });
 const rateBuckets = new Map();
 
+function readJson(req) {
+  return new Promise(function (resolve, reject) {
+    const chunks = [];
+    let size = 0;
+    let oversized = false;
+    req.on("data", function (chunk) {
+      size += chunk.length;
+      if (size > 16384) { oversized = true; return; }
+      chunks.push(chunk);
+    });
+    req.on("end", function () {
+      if (oversized) { reject(new RangeError("Request body is too large.")); return; }
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}")); }
+      catch (_) { reject(new SyntaxError("Request body must be valid JSON.")); }
+    });
+    req.on("error", reject);
+  });
+}
+
+function rateLimited(req) {
+  const now = Date.now();
+  const address = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
+  const bucket = rateBuckets.get(address);
+  if (!bucket || now - bucket.startedAt >= 60000) {
+    rateBuckets.set(address, { startedAt: now, count: 1 });
+    for (const [key, value] of rateBuckets) if (now - value.startedAt >= 60000) rateBuckets.delete(key);
+    return false;
+  }
+  bucket.count += 1;
+  return bucket.count > 10;
+}
+
+function normalizeLanguage(value) {
+  const language = String(value || "").trim().toLowerCase();
+  if (!["javascript", "python", "java", "ros2", "blocks"].includes(language)) throw new RangeError("Unsupported language.");
+  return language;
+}
+
+function integerInRange(value, name, min, max) {
+  const number = Number(value);
+  if (!Number.isInteger(number) || number < min || number > max) throw new RangeError(name + " must be an integer between " + min + " and " + max + ".");
+  return number;
+}
+
 function allowedOrigin(req) {
   const origin = String(req.headers.origin || "");
   return origin === SITE_ORIGIN || origin === "http://localhost:8000" || origin === "http://localhost:3001" ? origin : "";
