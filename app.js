@@ -118,7 +118,7 @@ document.head.appendChild(boardStyle);
 
 const board = document.createElement("section");
 board.className = "leaderboard";
-board.innerHTML = '<div class="lb-head"><div><small>PLAYER RECORDS</small><b>리더보드</b></div><span id="lbStatus" class="lb-status">연결 확인 중</span><button id="lbRefresh" type="button">새로고침</button></div><label class="lb-input" hidden>한 줄 메시지 <input id="playerMessage" maxlength="80" placeholder="기록과 함께 남길 한 줄 (선택)" autocomplete="off"></label><button id="lbSubmit" class="lb-submit" type="button" disabled hidden>실행 기록 제출</button><small class="lb-note">닉네임은 마이페이지에 저장된 이름을 사용합니다. 한 줄 메시지는 실행 기록과 함께 리더보드에 표시됩니다. 제어 코드는 저장하지 않습니다.</small><ol id="lbList" class="lb-list"><li class="lb-empty">기록을 불러오는 중…</li></ol><div class="lb-history-head">내 최근 실행</div><ul id="historyList" class="history-list"><li class="lb-empty">로그인하면 개인 기록을 확인할 수 있습니다.</li></ul>';
+board.innerHTML = '<div class="lb-head"><div><small>PLAYER RECORDS</small><b>리더보드</b></div><span id="lbStatus" class="lb-status">연결 확인 중</span><button id="lbRefresh" type="button">새로고침</button></div><label class="lb-input" hidden>한 줄 메시지 <input id="playerMessage" maxlength="80" placeholder="기록과 함께 남길 한 줄 (선택)" autocomplete="off"></label><button id="lbSubmit" class="lb-submit" type="button" disabled hidden>실행 기록 제출</button><ol id="lbList" class="lb-list"><li class="lb-empty">기록을 불러오는 중…</li></ol><div class="lb-history-head">내 최근 실행</div><ul id="historyList" class="history-list"><li class="lb-empty">로그인하면 개인 기록을 확인할 수 있습니다.</li></ul>';
 document.querySelector(".objective").insertAdjacentElement("beforebegin", board);
 
 const API_BASE = location.hostname === "localhost" ? "http://localhost:3001/api" : "/api";
@@ -131,6 +131,7 @@ const loginButton = document.getElementById("loginButton");
 const profileButton = document.getElementById("profileButton");
 const mypagePage = document.getElementById("mypagePage");
 const simulatorPage = document.getElementById("simulatorPage");
+const adminPage = document.getElementById("adminPage");
 const nicknameInput = document.getElementById("nicknameInput");
 const profileMessage = document.getElementById("profileMessage");
 const mypageHistory = document.getElementById("mypageHistory");
@@ -155,6 +156,7 @@ async function initializeAuth() {
     const data = await response.json();
     updateProviderOptions(data.enabledProviders);
     currentUser = data.authenticated ? data.user : null;
+    document.getElementById("adminLink").hidden = !currentUser?.isAdmin;
     if (currentUser) {
       currentUser.nickname = currentUser.login;
       currentUser.nicknameConfigured = false;
@@ -175,6 +177,7 @@ async function initializeAuth() {
     }
   } catch (_) {
     currentUser = null;
+    document.getElementById("adminLink").hidden = true;
     updateProviderOptions([]);
     loginButton.textContent = "로그인";
   }
@@ -193,7 +196,7 @@ async function initializeAuth() {
     if (currentUser && !currentUser.nicknameConfigured) openMypage(true);
   } else if (location.hash === "#mypage" && currentUser) {
     openMypage(false, false);
-  } else if (location.hash === "#mypage") {
+  } else if (location.hash === "#mypage" || location.hash === "#admin") {
     routeFromLocation();
   }
   if (params.has("auth") || params.has("login")) history.replaceState(history.state, "", location.pathname + location.hash);
@@ -217,6 +220,7 @@ async function openMypage(setup = false, navigate = true) {
   if (!currentUser) { loginDialog.showModal(); return; }
   if (navigate && location.hash !== "#mypage") history.pushState({ page: "mypage", fromPage: true }, "", location.pathname + location.search + "#mypage");
   simulatorPage.hidden = true;
+  adminPage.hidden = true;
   mypagePage.hidden = false;
   nicknameInput.value = currentUser.nickname || currentUser.login;
   document.getElementById("profileAccount").textContent = PROVIDER_LABELS[currentUser.provider] + " 계정 · " + currentUser.login;
@@ -225,12 +229,16 @@ async function openMypage(setup = false, navigate = true) {
 }
 
 function routeFromLocation() {
-  if (location.hash === "#mypage") {
+  if (location.hash === "#admin") {
+    if (currentUser?.isAdmin) { simulatorPage.hidden = true; mypagePage.hidden = true; adminPage.hidden = false; loadAdminOverview(); }
+    else { history.replaceState({ page: "home" }, "", location.pathname + location.search); simulatorPage.hidden = false; mypagePage.hidden = true; adminPage.hidden = true; if (!currentUser) loginDialog.showModal(); }
+  } else if (location.hash === "#mypage") {
     if (currentUser) openMypage(false, false);
-    else { history.replaceState({ page: "home" }, "", location.pathname + location.search); simulatorPage.hidden = false; mypagePage.hidden = true; loginDialog.showModal(); }
+    else { history.replaceState({ page: "home" }, "", location.pathname + location.search); simulatorPage.hidden = false; mypagePage.hidden = true; adminPage.hidden = true; loginDialog.showModal(); }
   } else {
     simulatorPage.hidden = false;
     mypagePage.hidden = true;
+    adminPage.hidden = true;
   }
 }
 window.addEventListener("popstate", routeFromLocation);
@@ -283,6 +291,45 @@ document.getElementById("backToSimulator").addEventListener("click", () => {
   if (history.state?.page === "mypage" && history.state.fromPage) history.back();
   else { history.replaceState({ page: "home" }, "", location.pathname + location.search); routeFromLocation(); }
 });
+document.getElementById("adminLink").addEventListener("click", () => { history.pushState({ page: "admin", fromPage: true }, "", location.pathname + location.search + "#admin"); routeFromLocation(); });
+document.getElementById("adminBack").addEventListener("click", () => { history.replaceState({ page: "mypage" }, "", location.pathname + location.search + "#mypage"); routeFromLocation(); });
+
+const adminStatus = document.getElementById("adminStatus");
+const adminAccounts = document.getElementById("adminAccounts");
+const adminEntries = document.getElementById("adminEntries");
+function adminCell(row, value) { const cell = document.createElement("td"); cell.textContent = value == null || value === "" ? "—" : String(value); row.append(cell); return cell; }
+async function loadAdminOverview() {
+  adminStatus.textContent = "불러오는 중…";
+  try {
+    const response = await fetch(API_BASE + "/admin/overview", { credentials: "same-origin" });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "관리자 데이터를 불러오지 못했습니다.");
+    adminAccounts.replaceChildren(); adminEntries.replaceChildren();
+    (data.accounts || []).forEach(account => {
+      const row = document.createElement("tr");
+      adminCell(row, PROVIDER_LABELS[account.provider] || account.provider);
+      adminCell(row, account.account_name);
+      adminCell(row, account.nickname || "미설정");
+      adminCell(row, account.run_count);
+      adminCell(row, account.last_login_at ? new Date(account.last_login_at).toLocaleString() : "—");
+      adminAccounts.append(row);
+    });
+    (data.entries || []).forEach(entry => {
+      const row = document.createElement("tr"); row.className = "admin-row";
+      const when = document.createElement("td"); when.textContent = new Date(entry.created_at).toLocaleString() + (entry.success ? " · 성공" : " · 미완료"); row.append(when);
+      adminCell(row, entry.account_name ? (PROVIDER_LABELS[entry.provider] || entry.provider) + " · " + entry.account_name : entry.user_id ? entry.user_id.split(":")[0] + " · 계정 정보 미수집" : "이전 익명 기록");
+      const nickname = document.createElement("input"); nickname.value = entry.player_name || ""; nickname.maxLength = 24; nickname.setAttribute("aria-label", "닉네임"); const nickCell = document.createElement("td"); nickCell.append(nickname); row.append(nickCell);
+      const message = document.createElement("input"); message.value = entry.message || ""; message.maxLength = 80; message.className = "admin-message"; message.setAttribute("aria-label", "한 줄 메시지"); const msgCell = document.createElement("td"); msgCell.append(message); row.append(msgCell);
+      const score = document.createElement("input"); score.type = "number"; score.min = "0"; score.max = "1000000"; score.value = entry.score; score.setAttribute("aria-label", "점수"); const scoreCell = document.createElement("td"); scoreCell.append(score); row.append(scoreCell);
+      const actions = document.createElement("td"); const save = document.createElement("button"); save.type = "button"; save.textContent = "저장"; save.onclick = async () => { save.disabled = true; try { const res = await fetch(API_BASE + "/admin/runs/" + encodeURIComponent(entry.id), { method: "PUT", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ player_name: nickname.value, message: message.value, score: Number(score.value) }) }); const payload = await res.json(); if (!res.ok) throw new Error(payload.error); adminStatus.textContent = "기록을 수정했습니다."; await loadAdminOverview(); await refreshLeaderboard(); } catch (error) { adminStatus.textContent = error.message; } finally { save.disabled = false; } };
+      const remove = document.createElement("button"); remove.type = "button"; remove.className = "admin-delete"; remove.textContent = "삭제"; remove.onclick = async () => { if (!window.confirm("이 실행 기록을 삭제할까요? 삭제하면 복구할 수 없습니다.")) return; remove.disabled = true; try { const res = await fetch(API_BASE + "/admin/runs/" + encodeURIComponent(entry.id), { method: "DELETE", credentials: "same-origin" }); const payload = await res.json(); if (!res.ok) throw new Error(payload.error); adminStatus.textContent = "기록을 삭제했습니다."; await loadAdminOverview(); await refreshLeaderboard(); } catch (error) { adminStatus.textContent = error.message; remove.disabled = false; } };
+      actions.append(save, remove); row.append(actions); adminEntries.append(row);
+    });
+    if (!(data.accounts || []).length) { const row = document.createElement("tr"); adminCell(row, "등록된 로그인 계정이 없습니다."); adminAccounts.append(row); }
+    if (!(data.entries || []).length) { const row = document.createElement("tr"); adminCell(row, "저장된 실행 기록이 없습니다."); adminEntries.append(row); }
+    adminStatus.textContent = "계정 " + (data.accounts || []).length + "개 · 기록 " + (data.entries || []).length + "개";
+  } catch (error) { adminStatus.textContent = error.message; }
+}
 document.getElementById("profileForm").addEventListener("submit", async event => {
   event.preventDefault();
   const nickname = nicknameInput.value.trim().replace(/\s+/g, " ");

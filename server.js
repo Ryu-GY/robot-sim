@@ -68,7 +68,7 @@ function send(req, res, status, payload, extraHeaders = {}) {
   const origin = allowedOrigin(req);
   const headers = {
     "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
     "Cache-Control": "no-store",
     Vary: "Origin",
@@ -112,6 +112,13 @@ function providerCredentials(provider) {
 }
 function enabledProviders() {
   return hasSessionSecret() ? PROVIDER_IDS.filter(providerCredentials) : [];
+}
+function isAdmin(user) {
+  return Boolean(user && user.provider === "github" && process.env.ADMIN_GITHUB_LOGIN && user.login.toLowerCase() === process.env.ADMIN_GITHUB_LOGIN.trim().toLowerCase());
+}
+async function saveAccount(user) {
+  if (!user) return;
+  await pool.query("INSERT INTO user_accounts (user_id, provider, account_name, last_login_at) VALUES ($1, $2, $3, NOW()) ON CONFLICT (user_id) DO UPDATE SET provider = EXCLUDED.provider, account_name = EXCLUDED.account_name, last_login_at = NOW()", [user.id, user.provider, user.login]);
 }
 function authEnabled(provider) {
   return hasSessionSecret() && (provider ? providerCredentials(provider) : PROVIDER_IDS.some(providerCredentials));
@@ -203,7 +210,8 @@ async function loadProviderProfile(provider, accessToken) {
 async function handleAuth(req, res, url) {
   if (req.method === "GET" && url.pathname === "/api/auth/me") {
     const user = sessionUser(req);
-    send(req, res, 200, { enabledProviders: enabledProviders(), authenticated: Boolean(user), user: user ? { login: user.login, provider: user.provider } : null });
+    if (user) await saveAccount(user);
+    send(req, res, 200, { enabledProviders: enabledProviders(), authenticated: Boolean(user), user: user ? { login: user.login, provider: user.provider, isAdmin: isAdmin(user) } : null });
     return true;
   }
   const startMatch = url.pathname.match(/^\/api\/auth\/(github|google|kakao)$/);
@@ -232,6 +240,7 @@ async function handleAuth(req, res, url) {
     try {
       const accessToken = await exchangeCode(provider, url.searchParams.get("code"));
       const profile = await loadProviderProfile(provider, accessToken);
+      await saveAccount({ id: provider + ":" + String(profile.id), provider, login: profile.login });
       redirect(res, SITE_ORIGIN + "/?login=success", [cookieHeader(SESSION_COOKIE, createSession(provider, profile), SESSION_TTL), cookieHeader(STATE_COOKIE, "", 0)]);
     } catch (error) {
       console.error(provider + " sign-in failed:", error.message);
@@ -249,7 +258,7 @@ async function handleAuth(req, res, url) {
 async function handler(req, res) {
   if (req.method === "OPTIONS") {
     const origin = allowedOrigin(req);
-    const headers = { "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS", "Access-Control-Allow-Headers": "Content-Type", Vary: "Origin" };
+    const headers = { "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type", Vary: "Origin" };
     if (origin) { headers["Access-Control-Allow-Origin"] = origin; headers["Access-Control-Allow-Credentials"] = "true"; }
     res.writeHead(204, headers);
     res.end();
@@ -265,6 +274,38 @@ async function handler(req, res) {
   }
 
   const user = sessionUser(req);
+  if (url.pathname.startsWith("/api/admin/")) {
+    if (!user || !isAdmin(user)) {
+      send(req, res, user ? 403 : 401, { ok: false, error: "관리자 권한이 없습니다." });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/admin/overview") {
+      const [accounts, entries] = await Promise.all([
+        pool.query("SELECT a.user_id, a.provider, a.account_name, a.last_login_at, p.nickname, COUNT(r.id)::int AS run_count FROM user_accounts a LEFT JOIN user_profiles p USING (user_id) LEFT JOIN runs r USING (user_id) GROUP BY a.user_id, a.provider, a.account_name, a.last_login_at, p.nickname ORDER BY a.last_login_at DESC LIMIT 500"),
+        pool.query("SELECT r.id, r.user_id, a.provider, a.account_name, r.player_name, r.message, r.language, r.success, r.score, r.distance_px, r.duration_ms, r.collisions, r.created_at FROM runs r LEFT JOIN user_accounts a USING (user_id) WHERE r.success = TRUE ORDER BY r.created_at DESC LIMIT 500")
+      ]);
+      send(req, res, 200, { ok: true, accounts: accounts.rows, entries: entries.rows });
+      return;
+    }
+    const editMatch = url.pathname.match(/^\/api\/admin\/runs\/(\d+)$/);
+    if (editMatch && req.method === "PUT") {
+      const body = await readJson(req);
+      const nickname = String(body.player_name || "").trim().replace(/\s+/g, " ");
+      const message = String(body.message || "").trim().replace(/\s+/g, " ");
+      const score = integerInRange(body.score, "score", 0, 1000000);
+      if (nickname.length < 2 || nickname.length > 24 || /[<>\r\n]/.test(nickname) || message.length > 80) throw new RangeError("닉네임은 2~24자, 메시지는 80자 이내로 입력해 주세요.");
+      const result = await pool.query("UPDATE runs SET player_name = $2, message = $3, score = $4 WHERE id = $1 RETURNING id", [editMatch[1], nickname, message || null, score]);
+      if (!result.rowCount) { send(req, res, 404, { ok: false, error: "기록을 찾을 수 없습니다." }); return; }
+      send(req, res, 200, { ok: true });
+      return;
+    }
+    if (editMatch && req.method === "DELETE") {
+      const result = await pool.query("DELETE FROM runs WHERE id = $1 RETURNING id", [editMatch[1]]);
+      if (!result.rowCount) { send(req, res, 404, { ok: false, error: "기록을 찾을 수 없습니다." }); return; }
+      send(req, res, 200, { ok: true });
+      return;
+    }
+  }
   if (url.pathname === "/api/auth/profile" && ["GET", "PUT"].includes(req.method)) {
     if (!user) {
       send(req, res, 401, { ok: false, error: "Sign in to view or update your profile." });
@@ -378,6 +419,7 @@ async function start() {
   await pool.query("ALTER TABLE runs ADD COLUMN IF NOT EXISTS user_id TEXT, ADD COLUMN IF NOT EXISTS language VARCHAR(24) NOT NULL DEFAULT 'javascript', ADD COLUMN IF NOT EXISTS message VARCHAR(80)");
   await pool.query("CREATE INDEX IF NOT EXISTS runs_user_created_idx ON runs (user_id, created_at DESC)");
   await pool.query("CREATE TABLE IF NOT EXISTS user_profiles (user_id TEXT PRIMARY KEY, nickname VARCHAR(24) NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+  await pool.query("CREATE TABLE IF NOT EXISTS user_accounts (user_id TEXT PRIMARY KEY, provider VARCHAR(16) NOT NULL, account_name VARCHAR(80) NOT NULL, last_login_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
   server.listen(PORT, "0.0.0.0", function () { console.log("RoboScript API listening on port " + PORT); });
 }
 
