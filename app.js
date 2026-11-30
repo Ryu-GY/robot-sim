@@ -1,4 +1,4 @@
-const W=900,H=540,R=15,START={x:80,y:440},GOAL={x:790,y:90,r:27};
+const W=900,H=540,R=15,START={x:100,y:460},GOAL={x:780,y:100,r:27};
 const OB=[{x:275,y:300,w:135,h:115},{x:450,y:180,w:110,h:132},{x:610,y:325,w:140,h:100}];
 const EXAMPLES={
  python:'robot.forward(130)\nrobot.turn(-90)\nrobot.forward(335)\nrobot.turn(90)\nrobot.forward(580)\nprint("미션 경로 실행 완료")',
