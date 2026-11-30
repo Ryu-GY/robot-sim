@@ -26,6 +26,25 @@ Open http://localhost:8000. The frontend talks to the local API at http://localh
 
 The Render free web service can spin down when idle. The free Postgres database expires 30 days after creation; it becomes inaccessible unless upgraded, and Render deletes it after the additional 14-day grace period. Export any leaderboard data you want to keep before expiration.
 
-## Leaderboard behavior
+## Robot control languages
 
-Players choose a nickname and submit a completed run. The API stores only the nickname and run metrics; it never receives the control code. The leaderboard ranks each nickname by its best successful score. Submissions are public and unauthenticated, so scores are suitable for a portfolio demo rather than anti-cheat competition.
+- ROS 2 is selected by default. This is a browser-side ROS-style adapter for the simulator's robot API; it does not start a native ROS 2 / `rclpy` runtime.
+- Python and Java modes execute the supported robot API statements only (`robot.forward`, `robot.turn`, `robot.setSpeed`, `robot.wait`, `robot.scan`, and logging). Variables, loops, functions, and general Python or Java programs are not executed.
+- JavaScript keeps the original async robot API. Block coding builds the same supported command sequence without typing code.
+
+## Sign-in and run records
+
+The public leaderboard is visible without signing in. Submitting a run and viewing personal run history require GitHub sign-in. The API verifies a signed, HTTP-only session cookie and uses the GitHub account ID as the record owner. It stores the account name, selected language, and run metrics; control code is never sent to the server. Existing anonymous runs remain visible as legacy public leaderboard entries, but cannot be attributed to a GitHub account or shown in personal history.
+
+To enable GitHub sign-in, create a free GitHub OAuth App with this callback URL:
+
+    https://robot-sim-psi.vercel.app/api/auth/callback
+
+Set these variables on the Render API service (the session secret should be a random value of at least 32 characters):
+
+- `GITHUB_CLIENT_ID`
+- `GITHUB_CLIENT_SECRET`
+- `SESSION_SECRET`
+- `APP_ORIGIN=https://robot-sim-psi.vercel.app`
+
+The API fails closed: until the GitHub OAuth variables are set, run-record submission and personal-history endpoints reject requests. The public leaderboard remains readable.

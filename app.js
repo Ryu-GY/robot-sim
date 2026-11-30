@@ -1,6 +1,12 @@
 const W=900,H=540,R=15,START={x:80,y:440},GOAL={x:790,y:90,r:27};
 const OB=[{x:275,y:300,w:135,h:115},{x:450,y:180,w:110,h:132},{x:610,y:325,w:140,h:100}];
-const EXAMPLE='await robot.forward(130);\nawait robot.turn(-90);\nawait robot.forward(335);\nawait robot.turn(90);\nawait robot.forward(580);\n\nrobot.log("미션 경로 실행 완료");';
+const EXAMPLES={
+ javascript:'await robot.forward(130);\nawait robot.turn(-90);\nawait robot.forward(335);\nawait robot.turn(90);\nawait robot.forward(580);\n\nrobot.log("미션 경로 실행 완료");',
+ python:'robot.forward(130)\nrobot.turn(-90)\nrobot.forward(335)\nrobot.turn(90)\nrobot.forward(580)\nprint("미션 경로 실행 완료")',
+ java:'robot.forward(130);\nrobot.turn(-90);\nrobot.forward(335);\nrobot.turn(90);\nrobot.forward(580);\nSystem.out.println("미션 경로 실행 완료");',
+ ros2:'await robot.forward(130)\nawait robot.turn(-90)\nawait robot.forward(335)\nawait robot.turn(90)\nawait robot.forward(580)\nrobot.log("ROS 2 어댑터 경로 실행 완료")'
+};
+const LANGUAGE_INFO={javascript:{file:"mission.js",label:"JavaScript",hint:"JavaScript 로봇 API"},python:{file:"mission.py",label:"Python",hint:"Python 로봇 API 교육용 subset"},java:{file:"Mission.java",label:"Java",hint:"Java 로봇 API 교육용 subset"},ros2:{file:"robot_node.py",label:"ROS 2",hint:"ROS 2 스타일 웹 어댑터 · rclpy 런타임 아님"},blocks:{file:"mission.blocks",label:"블록 코딩",hint:"블록을 연결해 로봇 경로를 구성하세요"}};
 const PALETTES={
  midnight:{scene:"#09070e",grid:"#261c2d",boundary:"#b69ad644",sensor:"#54d8e866",trail:"#bba2d9a0",goalFill:"#dfc69e20",goal:"#dfc69e",goalCore:"#f5e4c4",wall:"#17131f",wallStroke:"#54465f",wallLabel:"#c9bfd1",robotGlow:"#a78bc82a",robot:"#a78bc8",robotEye:"#f5eff8",goalLabel:"#b3a5c7",startLabel:"#d7b28e"},
  neon:{scene:"#f1eaf5",grid:"#d5c6df",boundary:"#9b6bb866",sensor:"#216f8270",trail:"#9b6db8a0",goalFill:"#76558f1c",goal:"#76558f",goalCore:"#54d9ee",wall:"#fffdf9",wallStroke:"#b9a9c2",wallLabel:"#65526f",robotGlow:"#76558f25",robot:"#76558f",robotEye:"#fffdf9",goalLabel:"#675476",startLabel:"#9b6089"}
@@ -37,12 +43,37 @@ function command(msg){const reply=(result,error)=>s.worker&&s.worker.postMessage
 function onMessage(e){const m=e.data;if(m.type==="log"){log(m.message);return}if(m.type==="command"){try{command(m)}catch(err){s.worker&&s.worker.postMessage({type:"result",id:m.id,error:err.message})}return}if(m.type==="done"){finish("done");return}if(m.type==="error")finish("error",m.message)}
 function finish(kind,error){clearTimeout(s.watchdog);if(s.worker)s.worker.terminate();s.worker=null;s.running=false;if(kind==="error"){status("오류 발생","error");log(error||"코드 실행 오류","error")}else{if(Math.hypot(s.x-GOAL.x,s.y-GOAL.y)<GOAL.r+R)s.reached=true;status(s.reached?"목표 도착":"실행 완료",s.reached?"ok":"");log(s.reached?"미션 성공 · 목표에 도착했습니다.":"코드 실행이 끝났습니다.",s.reached?"ok":"")}buttons();metrics()}
 function stop(){clearTimeout(s.watchdog);if(s.worker)s.worker.terminate();s.worker=null;s.motion=null;s.running=false;status("중지됨");buttons();log("실행을 중지했습니다.","error")}
-function run(){if(s.running)return;const source=$("code").value.trim();if(!source){log("실행할 코드를 입력해 주세요.","error");return}s.running=true;status("실행 중","running");buttons();log("코드 실행을 시작합니다.");try{s.worker=new Worker("./control-worker.js");s.worker.onmessage=onMessage;s.worker.onerror=e=>finish("error",e.message);s.worker.postMessage({type:"run",code:source});s.watchdog=setTimeout(()=>{if(s.running){stop();log("60초 제한으로 자동 중지했습니다.","error")}},60000)}catch(e){finish("error",e.message)}}
+function getBlockCommands(){return Array.from($("blocksWorkspace").querySelectorAll(".block-row")).map(row=>{const name=row.querySelector("select").value;const input=row.querySelector("input");return{name:name,value:name==="scan"?undefined:name==="log"?input.value:Number(input.value)}})}
+function run(){if(s.running)return;const language=$("language").value;const source=$("code").value.trim();const blocks=language==="blocks"?getBlockCommands():undefined;if(language!=="blocks"&&!source){log("실행할 코드를 입력해 주세요.","error");return}s.language=language;s.running=true;status("실행 중","running");buttons();log(LANGUAGE_INFO[language].label+" 코드 실행을 시작합니다.");try{s.worker=new Worker("./control-worker.js");s.worker.onmessage=onMessage;s.worker.onerror=e=>finish("error",e.message);s.worker.postMessage({type:"run",language:language,code:source,blocks:blocks});s.watchdog=setTimeout(()=>{if(s.running){stop();log("60초 제한으로 자동 중지했습니다.","error")}},60000)}catch(e){finish("error",e.message)}}
 function reset(){if(s.running)stop();Object.assign(s,{x:START.x,y:START.y,a:0,trail:[{x:START.x,y:START.y}],scan:[],distance:0,time:0,hits:0,reached:false,motion:null});status("대기 중");metrics();draw();log("시뮬레이터를 초기화했습니다.")}
 function tick(t){if(!s.last)s.last=t;const dt=Math.min((t-s.last)/1000,.05);s.last=t;if(s.running){s.time+=dt;const m=s.motion;if(m){if(m.kind==="move"){const d=Math.min(m.left,125*s.speed*dt),a=s.a*Math.PI/180,x=s.x+Math.cos(a)*d*m.dir,y=s.y+Math.sin(a)*d*m.dir;if(collide(x,y)){s.hits++;metrics();log("충돌 감지 · 이동 중단","error");finishMotion({error:"Collision detected."})}else{s.x=x;s.y=y;s.distance+=d;m.left-=d;const p=s.trail[s.trail.length-1];if(Math.hypot(p.x-x,p.y-y)>4)s.trail.push({x:x,y:y});if(m.left<=.01)finishMotion({ok:true})}}else{const d=Math.min(m.left,110*s.speed*dt);s.a=(s.a+d*m.dir+360)%360;m.left-=d;if(m.left<=.01)finishMotion({ok:true})}}
  if(!s.reached&&Math.hypot(s.x-GOAL.x,s.y-GOAL.y)<GOAL.r+R){s.reached=true;log("목표 지점에 도착했습니다.","ok")}metrics()}draw();requestAnimationFrame(tick)}
 $("code").addEventListener("input",lines);$("code").addEventListener("scroll",()=>$("nums").scrollTop=$("code").scrollTop);$("code").addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();run()}if(e.key==="Tab"){e.preventDefault();const a=e.target.selectionStart,b=e.target.selectionEnd;e.target.setRangeText("  ",a,b,"end");lines()}});
-$("run").onclick=run;$("stop").onclick=stop;$("reset").onclick=reset;$("example").onclick=()=>{$("code").value=EXAMPLE;lines();log("예제 코드를 불러왔습니다.")};$("clear").onclick=()=>{$("output").innerHTML='<div class="log muted"><time>--:--</time><span>로그를 지웠습니다.</span></div>'};
+const codeDrafts={...EXAMPLES};
+const languageSelect=$("language");
+const codeEditor=$("code");
+const editRow=document.querySelector(".editrow");
+const blocksPanel=$("blocksPanel");
+const blocksWorkspace=$("blocksWorkspace");
+function createBlock(name="forward",value="100"){
+ const row=document.createElement("div");row.className="block-row";
+ const index=document.createElement("span");index.className="block-index";
+ const select=document.createElement("select");select.setAttribute("aria-label","블록 동작");
+ [["forward","앞으로 / 뒤로 이동"],["turn","제자리 회전"],["setSpeed","속도 설정"],["wait","잠시 대기"],["scan","거리 센서 확인"],["log","실행 로그 출력"]].forEach(([v,label])=>{const option=document.createElement("option");option.value=v;option.textContent=label;select.append(option)});
+ const input=document.createElement("input");input.setAttribute("aria-label","블록 값");
+ const moveUp=document.createElement("button");moveUp.type="button";moveUp.textContent="↑";moveUp.title="위로 이동";moveUp.setAttribute("aria-label","블록 위로 이동");moveUp.onclick=()=>{if(row.previousElementSibling)blocksWorkspace.insertBefore(row,row.previousElementSibling);refreshBlockIndexes()};
+ const moveDown=document.createElement("button");moveDown.type="button";moveDown.textContent="↓";moveDown.title="아래로 이동";moveDown.setAttribute("aria-label","블록 아래로 이동");moveDown.onclick=()=>{if(row.nextElementSibling)blocksWorkspace.insertBefore(row.nextElementSibling,row);refreshBlockIndexes()};
+ const remove=document.createElement("button");remove.type="button";remove.textContent="×";remove.title="블록 삭제";remove.setAttribute("aria-label","블록 삭제");remove.onclick=()=>{row.remove();refreshBlockIndexes()};
+ function update(){const op=select.value;input.disabled=op==="scan";input.type=op==="log"?"text":"number";input.step=op==="setSpeed"?"0.25":"any";input.min=op==="setSpeed"?"0.25":"";input.max=op==="setSpeed"?"2":"";input.placeholder=op==="log"?"메시지":op==="wait"?"밀리초":op==="setSpeed"?"0.25–2x":op==="turn"?"각도 (°)":"거리 (px)";if(op==="scan")input.value="";else if(!input.value)input.value=op==="log"?"센서를 확인해 보세요":op==="wait"?"500":op==="setSpeed"?"1":"100"}
+ select.value=name;input.value=value;select.onchange=update;update();row.append(index,select,input,moveUp,moveDown,remove);blocksWorkspace.append(row);refreshBlockIndexes();
+}
+function refreshBlockIndexes(){blocksWorkspace.querySelectorAll(".block-row").forEach((row,index)=>row.querySelector(".block-index").textContent=String(index+1))}
+function loadExample(){const language=languageSelect.value;if(language==="blocks"){blocksWorkspace.replaceChildren();[["forward","130"],["turn","-90"],["forward","335"],["turn","90"],["forward","580"]].forEach(([n,v])=>createBlock(n,v));return}codeEditor.value=EXAMPLES[language]||EXAMPLES.ros2;codeDrafts[language]=codeEditor.value;lines()}
+function updateEditorLanguage(){if(s.language&&s.language!=="blocks")codeDrafts[s.language]=codeEditor.value;const next=languageSelect.value;s.language=next;const info=LANGUAGE_INFO[next];$("filename").textContent=info.file;$("editorStatus").textContent="READY";document.querySelector(".editor .sub").textContent=info.hint;const isBlocks=next==="blocks";blocksPanel.hidden=!isBlocks;editRow.hidden=isBlocks;if(!isBlocks){codeEditor.value=codeDrafts[next]||EXAMPLES[next]||EXAMPLES.ros2;lines()}else if(!blocksWorkspace.children.length)loadExample();const prefixes={javascript:"await ",python:"",java:"",ros2:"await "};const suffixes={javascript:"",python:"",java:";",ros2:""};const methods=["forward(px)","turn(deg)","scan()","wait(ms)","setSpeed(x)"];document.querySelectorAll(".apirow code").forEach((code,index)=>{code.textContent=isBlocks?["이동 블록 · 거리(px)","회전 블록 · 각도(deg)","센서 블록","대기 블록 · 시간(ms)","속도 블록 · 배율(x)"][index]:(prefixes[next]||"")+"robot."+methods[index]+(suffixes[next]||"")});document.querySelector(".tip").innerHTML="<b>TIP</b>"+(next==="blocks"?"블록을 위에서 아래 순서대로 실행합니다.":next==="javascript"||next==="ros2"?"동작 명령에 await를 붙여 순서대로 실행합니다.":next==="java"?"각 로봇 명령 끝에 세미콜론(;)을 붙여 주세요.":"한 줄에 로봇 명령 하나를 입력하면 순서대로 실행합니다." )}
+languageSelect.addEventListener("change",updateEditorLanguage);
+$("addBlock").addEventListener("click",()=>createBlock());
+$("run").onclick=run;$("stop").onclick=stop;$("reset").onclick=reset;$("example").onclick=()=>{loadExample();log("예제 코드를 불러왔습니다.")};$("clear").onclick=()=>{$("output").innerHTML='<div class="log muted"><time>--:--</time><span>로그를 지웠습니다.</span></div>'};
+updateEditorLanguage();
 $("speed").oninput=e=>{s.speed=Number(e.target.value);$("speedLabel").textContent=s.speed.toFixed(1)+"x"};
 window.addEventListener("resize",resize);
 const themeToggle=$("themeToggle");
@@ -50,12 +81,12 @@ function applyTheme(theme,persist=true){const mode=theme==="neon"?"neon":"midnig
 let savedTheme="midnight";try{savedTheme=localStorage.getItem("roboscript-theme")||"midnight"}catch(_){}applyTheme(savedTheme,false);
 lines();metrics();resize();requestAnimationFrame(tick);
 const boardStyle = document.createElement("style");
-boardStyle.textContent = ".leaderboard{margin:12px 0;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}.lb-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.lb-head small{display:block;color:var(--muted);font:7px var(--mono);letter-spacing:.1em}.lb-head b{display:block;margin-top:3px;font-size:10px}.lb-head button,.lb-submit{border:1px solid var(--line);border-radius:4px;background:var(--surface);color:var(--text);padding:5px 7px;font-size:8px;cursor:pointer}.lb-head button:hover,.lb-submit:hover:not(:disabled){border-color:var(--lime);color:var(--lime)}.lb-input{display:flex;align-items:center;gap:7px;margin-bottom:7px;color:var(--muted);font-size:8px}.lb-input input{min-width:0;width:100px;padding:5px 6px;border:1px solid var(--line);border-radius:4px;background:var(--code-bg);color:var(--text);font-size:9px}.lb-submit{width:100%;margin:0 0 7px;background:var(--lime);color:var(--buttontext);border-color:var(--lime);font-weight:700}.lb-submit:disabled{opacity:.45;cursor:default}.lb-note{display:block;margin:0 0 8px;color:var(--muted);font-size:7px;line-height:1.4}.lb-list,.history-list{list-style:none;margin:0;padding:0}.lb-list li,.history-list li{min-height:22px;display:flex;align-items:center;gap:7px;border-top:1px solid var(--soft);color:var(--text);font-size:8px}.lb-rank{width:17px;color:var(--muted);font:8px var(--mono)}.lb-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lb-score{color:var(--lime);font:9px var(--mono)}.lb-empty{padding:6px 0;color:var(--muted)!important}.lb-history-head{margin:10px 0 4px;color:var(--muted);font:7px var(--mono);letter-spacing:.09em}.lb-time{color:var(--muted);font:7px var(--mono)}.lb-result{margin-left:auto;color:var(--lime);font-size:7px}.lb-result.fail{color:#b45a67}.lb-status{color:var(--muted);font:7px var(--mono)}";
+boardStyle.textContent = ".leaderboard{margin:12px 0;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}.lb-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.lb-head small{display:block;color:var(--muted);font:7px var(--mono);letter-spacing:.1em}.lb-head b{display:block;margin-top:3px;font-size:10px}.lb-head button,.lb-submit{border:1px solid var(--line);border-radius:4px;background:var(--surface);color:var(--text);padding:5px 7px;font-size:8px;cursor:pointer}.lb-head button:hover,.lb-submit:hover:not(:disabled){border-color:var(--lime);color:var(--lime)}.lb-input{display:flex;align-items:center;gap:7px;margin-bottom:7px;color:var(--muted);font-size:8px}.lb-input input{min-width:0;width:100px;padding:5px 6px;border:1px solid var(--line);border-radius:4px;background:var(--code-bg);color:var(--text);font-size:9px}.lb-submit{width:100%;margin:0 0 7px;background:var(--lime);color:var(--buttontext);border-color:var(--lime);font-weight:700}.lb-submit:disabled{opacity:.45;cursor:default}.lb-note{display:block;margin:0 0 8px;color:var(--muted);font-size:7px;line-height:1.4}.lb-list,.history-list{list-style:none;margin:0;padding:0}.lb-list li,.history-list li{min-height:22px;display:flex;align-items:center;gap:7px;border-top:1px solid var(--soft);color:var(--text);font-size:8px}.lb-rank{width:17px;color:var(--muted);font:8px var(--mono)}.lb-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lb-score{color:var(--lime);font:9px var(--mono)}.lb-language{padding:2px 4px;border:1px solid var(--line);border-radius:3px;color:var(--muted);font:6px var(--mono);white-space:nowrap}.lb-empty{padding:6px 0;color:var(--muted)!important}.lb-history-head{margin:10px 0 4px;color:var(--muted);font:7px var(--mono);letter-spacing:.09em}.lb-time{color:var(--muted);font:7px var(--mono)}.lb-result{margin-left:auto;color:var(--lime);font-size:7px}.lb-result.fail{color:#b45a67}.lb-status{color:var(--muted);font:7px var(--mono)}";
 document.head.appendChild(boardStyle);
 
 const board = document.createElement("section");
 board.className = "leaderboard";
-board.innerHTML = '<div class="lb-head"><div><small>PLAYER RECORDS</small><b>리더보드</b></div><span id="lbStatus" class="lb-status">연결 확인 중</span><button id="lbRefresh" type="button">새로고침</button></div><label class="lb-input">별명 <input id="playerName" maxlength="24" value="Pilot" autocomplete="nickname"></label><button id="lbSubmit" class="lb-submit" type="button" disabled>실행 기록 제출</button><small class="lb-note">제출하면 별명과 주행 지표가 공개 리더보드에 저장됩니다. 코드는 전송되지 않습니다.</small><ol id="lbList" class="lb-list"><li class="lb-empty">기록을 불러오는 중…</li></ol><div class="lb-history-head">내 최근 실행</div><ul id="historyList" class="history-list"><li class="lb-empty">별명을 입력하면 기록을 확인합니다.</li></ul>';
+board.innerHTML = '<div class="lb-head"><div><small>PLAYER RECORDS</small><b>리더보드</b></div><span id="lbStatus" class="lb-status">연결 확인 중</span><button id="lbRefresh" type="button">새로고침</button></div><label class="lb-input" hidden>GitHub <input id="playerName" maxlength="24" value="Pilot" autocomplete="nickname" readonly></label><button id="lbSubmit" class="lb-submit" type="button" disabled hidden>실행 기록 제출</button><small class="lb-note">리더보드는 공개됩니다. 실행 기록 저장과 개인 기록 조회는 GitHub 로그인이 필요하며 제어 코드는 저장하지 않습니다.</small><ol id="lbList" class="lb-list"><li class="lb-empty">기록을 불러오는 중…</li></ol><div class="lb-history-head">내 최근 실행</div><ul id="historyList" class="history-list"><li class="lb-empty">별명을 입력하면 기록을 확인합니다.</li></ul>';
 document.querySelector(".objective").insertAdjacentElement("beforebegin", board);
 
 const API_BASE = location.hostname === "localhost" ? "http://localhost:3001/api" : "/api";
@@ -64,6 +95,42 @@ const lbList = document.getElementById("lbList");
 const historyList = document.getElementById("historyList");
 const submitButton = document.getElementById("lbSubmit");
 const playerInput = document.getElementById("playerName");
+const loginButton = document.getElementById("loginButton");
+let currentUser = null;
+
+async function initializeAuth() {
+  const params = new URLSearchParams(location.search);
+  try {
+    const response = await fetch(API_BASE + "/auth/me", { credentials: "same-origin" });
+    const data = await response.json();
+    currentUser = data.authenticated ? data.user : null;
+    if (currentUser) {
+      loginButton.textContent = currentUser.login + " · 로그아웃";
+      playerInput.value = currentUser.login;
+      playerInput.readOnly = true;
+    } else {
+      loginButton.textContent = "로그인";
+    }
+  } catch (_) {
+    currentUser = null;
+    loginButton.textContent = "로그인";
+  }
+  await refreshLeaderboard();
+  if (params.get("auth") === "unavailable") log("GitHub 로그인을 사용하려면 Render에 OAuth 앱 설정을 추가해야 합니다.", "error");
+  else if (params.get("auth") === "failed") log("GitHub 로그인에 실패했습니다. 다시 시도해 주세요.", "error");
+  if (params.has("auth") || params.has("login")) history.replaceState({}, "", location.pathname);
+}
+
+loginButton.addEventListener("click", async function () {
+  if (!currentUser) { location.assign(API_BASE + "/auth/github"); return; }
+  try {
+    await fetch(API_BASE + "/auth/logout", { method: "POST", credentials: "same-origin" });
+    currentUser = null;
+    loginButton.textContent = "로그인";
+    playerInput.readOnly = false;
+    await refreshLeaderboard();
+  } catch (_) { log("로그아웃을 완료하지 못했습니다.", "error"); }
+});
 
 function emptyList(target, message) {
   const row = document.createElement("li");
@@ -86,7 +153,10 @@ function renderLeaderboard(entries) {
     name.textContent = entry.player_name;
     score.className = "lb-score";
     score.textContent = Number(entry.score).toLocaleString() + "점";
-    row.append(rank, name, score);
+    const language = document.createElement("small");
+    language.className = "lb-language";
+    language.textContent = LANGUAGE_INFO[entry.language] ? LANGUAGE_INFO[entry.language].label : "JavaScript";
+    row.append(rank, name, language, score);
     lbList.appendChild(row);
   });
 }
@@ -105,12 +175,25 @@ function renderHistory(entries) {
     result.textContent = entry.success ? "성공" : "미션 미완료";
     score.className = "lb-score";
     score.textContent = Number(entry.score).toLocaleString() + "점";
-    row.append(stamp, result, score);
+    const language = document.createElement("small");
+    language.className = "lb-language";
+    language.textContent = LANGUAGE_INFO[entry.language] ? LANGUAGE_INFO[entry.language].label : "JavaScript";
+    row.append(stamp, language, result, score);
     historyList.appendChild(row);
   });
 }
 
+function lockLeaderboard() {
+  board.querySelector(".lb-input").hidden = true;
+  submitButton.hidden = true;
+  emptyList(historyList, "개인 실행 기록을 보려면 로그인해 주세요.");
+}
+
 async function refreshLeaderboard() {
+  const isSignedIn = Boolean(currentUser);
+  board.querySelector(".lb-input").hidden = !isSignedIn;
+  submitButton.hidden = !isSignedIn;
+  document.getElementById("lbRefresh").hidden = false;
   try {
     const response = await fetch(API_BASE + "/leaderboard?limit=5");
     if (!response.ok) throw new Error("API unavailable");
@@ -126,10 +209,10 @@ async function refreshLeaderboard() {
 }
 
 async function refreshHistory() {
-  const player = playerInput.value.trim();
-  if (!player) return emptyList(historyList, "별명을 입력하면 기록을 확인합니다.");
+  if (!currentUser) return lockLeaderboard();
+  playerInput.value = currentUser.login;
   try {
-    const response = await fetch(API_BASE + "/runs?player=" + encodeURIComponent(player) + "&limit=5");
+    const response = await fetch(API_BASE + "/runs?limit=5");
     if (!response.ok) throw new Error("API unavailable");
     const data = await response.json();
     renderHistory(data.entries || []);
@@ -151,7 +234,8 @@ async function submitRunRecord() {
         success: s.latestRun.success,
         distancePx: s.latestRun.distancePx,
         durationMs: s.latestRun.durationMs,
-        collisions: s.latestRun.collisions
+        collisions: s.latestRun.collisions,
+        language: s.latestRun.language
       })
     });
     const data = await response.json();
@@ -176,7 +260,8 @@ finish = function (kind, error) {
       success: success,
       distancePx: Math.round(s.distance),
       durationMs: Math.round(s.time * 1000),
-      collisions: s.hits
+      collisions: s.hits,
+      language: s.language || languageSelect.value
     };
     submitButton.disabled = false;
   }
@@ -196,4 +281,4 @@ $("reset").addEventListener("click", function () {
 submitButton.addEventListener("click", submitRunRecord);
 $("lbRefresh").addEventListener("click", refreshLeaderboard);
 playerInput.addEventListener("change", refreshHistory);
-refreshLeaderboard();
+initializeAuth();
