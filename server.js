@@ -56,25 +56,36 @@ function cookieHeader(name, value, maxAge) {
   return name + "=" + encodeURIComponent(value) + "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=" + maxAge;
 }
 
-function authEnabled() {
-  return Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET && process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 32);
+const PROVIDER_IDS = ["github", "google", "kakao"];
+function hasSessionSecret() {
+  return Boolean(process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 32);
 }
-
+function providerCredentials(provider) {
+  if (provider === "github") return Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET);
+  if (provider === "google") return Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+  if (provider === "kakao") return Boolean(process.env.KAKAO_REST_API_KEY);
+  return false;
+}
+function enabledProviders() {
+  return hasSessionSecret() ? PROVIDER_IDS.filter(providerCredentials) : [];
+}
+function authEnabled(provider) {
+  return hasSessionSecret() && (provider ? providerCredentials(provider) : PROVIDER_IDS.some(providerCredentials));
+}
 function signature(value) {
   return crypto.createHmac("sha256", process.env.SESSION_SECRET).update(value).digest("base64url");
 }
-
-function createSession(user) {
+function createSession(provider, user) {
   const payload = Buffer.from(JSON.stringify({
-    id: String(user.id),
+    id: provider + ":" + String(user.id),
+    provider,
     login: String(user.login).slice(0, 39),
     exp: Math.floor(Date.now() / 1000) + SESSION_TTL
   })).toString("base64url");
   return payload + "." + signature(payload);
 }
-
 function sessionUser(req) {
-  if (!authEnabled()) return null;
+  if (!hasSessionSecret()) return null;
   const token = cookie(req, SESSION_COOKIE);
   const dot = token.lastIndexOf(".");
   if (dot < 1) return null;
@@ -84,106 +95,102 @@ function sessionUser(req) {
   if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) return null;
   try {
     const user = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    if (!user.id || !user.login || user.exp <= Date.now() / 1000) return null;
-    return { id: String(user.id), login: String(user.login) };
+    if (!user.id || !user.login || !user.provider || user.exp <= Date.now() / 1000) return null;
+    return { id: String(user.id), login: String(user.login), provider: String(user.provider) };
   } catch (_) { return null; }
 }
-
-function readJson(req) {
-  return new Promise(function (resolve, reject) {
-    let raw = "";
-    req.on("data", function (chunk) {
-      raw += chunk;
-      if (raw.length > 4096) {
-        reject(new Error("Request body is too large."));
-        req.destroy();
-      }
-    });
-    req.on("end", function () {
-      try { resolve(JSON.parse(raw || "{}")); }
-      catch (_) { reject(new SyntaxError("Request body must be valid JSON.")); }
-    });
-    req.on("error", reject);
+function callbackUrl(provider) {
+  return SITE_ORIGIN + "/api/auth/callback/" + provider;
+}
+function equalSecret(a, b) {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+function buildAuthorizationUrl(provider, state) {
+  const url = new URL(provider === "github" ? "https://github.com/login/oauth/authorize" : provider === "google" ? "https://accounts.google.com/o/oauth2/v2/auth" : "https://kauth.kakao.com/oauth/authorize");
+  url.searchParams.set("client_id", provider === "github" ? process.env.GITHUB_CLIENT_ID : provider === "google" ? process.env.GOOGLE_CLIENT_ID : process.env.KAKAO_REST_API_KEY);
+  url.searchParams.set("redirect_uri", callbackUrl(provider));
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("state", state);
+  if (provider === "github") url.searchParams.set("scope", "read:user");
+  if (provider === "google") url.searchParams.set("scope", "openid email profile");
+  return url.toString();
+}
+async function exchangeCode(provider, code) {
+  const body = new URLSearchParams({
+    code,
+    client_id: provider === "github" ? process.env.GITHUB_CLIENT_ID : provider === "google" ? process.env.GOOGLE_CLIENT_ID : process.env.KAKAO_REST_API_KEY,
+    redirect_uri: callbackUrl(provider)
   });
-}
-
-function rateLimited(req) {
-  const forwarded = String(req.headers["x-forwarded-for"] || "");
-  const key = forwarded.split(",")[0].trim() || req.socket.remoteAddress || "unknown";
-  const now = Date.now();
-  const current = rateBuckets.get(key);
-  if (!current || now - current.started > 60000) {
-    rateBuckets.set(key, { started: now, count: 1 });
-    return false;
+  let endpoint;
+  let headers = { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json", "User-Agent": "RoboScript-Sim" };
+  if (provider === "github") {
+    endpoint = "https://github.com/login/oauth/access_token";
+    body.set("client_secret", process.env.GITHUB_CLIENT_SECRET);
+    headers = { "Content-Type": "application/json", Accept: "application/json", "User-Agent": "RoboScript-Sim" };
+  } else if (provider === "google") {
+    endpoint = "https://oauth2.googleapis.com/token";
+    body.set("client_secret", process.env.GOOGLE_CLIENT_SECRET);
+    body.set("grant_type", "authorization_code");
+  } else {
+    endpoint = "https://kauth.kakao.com/oauth/token";
+    body.set("grant_type", "authorization_code");
+    if (process.env.KAKAO_CLIENT_SECRET) body.set("client_secret", process.env.KAKAO_CLIENT_SECRET);
   }
-  current.count += 1;
-  return current.count > 15;
+  const response = await fetch(endpoint, { method: "POST", headers, body: provider === "github" ? JSON.stringify(Object.fromEntries(body)) : body.toString() });
+  const data = await response.json();
+  if (!response.ok || !data.access_token) throw new Error(provider + " token exchange failed");
+  return data.access_token;
 }
-
-function normalizePlayer(value) {
-  const name = String(value || "Pilot").normalize("NFKC").replace(/[<>]/g, "").trim().slice(0, 24);
-  return name || "Pilot";
+async function loadProviderProfile(provider, accessToken) {
+  const endpoint = provider === "github" ? "https://api.github.com/user" : provider === "google" ? "https://openidconnect.googleapis.com/v1/userinfo" : "https://kapi.kakao.com/v2/user/me";
+  const response = await fetch(endpoint, { headers: { Authorization: "Bearer " + accessToken, Accept: "application/json", "User-Agent": "RoboScript-Sim" } });
+  const data = await response.json();
+  if (!response.ok) throw new Error(provider + " profile lookup failed");
+  if (provider === "github" && data.id && data.login) return { id: data.id, login: data.login };
+  if (provider === "google" && data.sub) return { id: data.sub, login: data.name || data.email || ("Google user " + data.sub.slice(-6)) };
+  if (provider === "kakao" && data.id) {
+    const nickname = data.kakao_account && data.kakao_account.profile && data.kakao_account.profile.nickname || data.properties && data.properties.nickname || data.kakao_account && data.kakao_account.email;
+    return { id: data.id, login: nickname || ("Kakao user " + String(data.id).slice(-6)) };
+  }
+  throw new Error(provider + " profile is missing a stable user ID");
 }
-
-function integerInRange(value, name, min, max) {
-  const number = Number(value);
-  if (!Number.isFinite(number) || number < min || number > max) throw new RangeError(name + " is outside the allowed range.");
-  return Math.round(number);
-}
-
-function normalizeLanguage(value) {
-  const allowed = new Set(["javascript", "python", "java", "ros2", "blocks"]);
-  const language = String(value || "ros2").toLowerCase();
-  if (!allowed.has(language)) throw new RangeError("Unsupported language.");
-  return language;
-}
-
 async function handleAuth(req, res, url) {
   if (req.method === "GET" && url.pathname === "/api/auth/me") {
     const user = sessionUser(req);
-    send(req, res, 200, { enabled: authEnabled(), authenticated: Boolean(user), user: user ? { login: user.login } : null });
+    send(req, res, 200, { enabledProviders: enabledProviders(), authenticated: Boolean(user), user: user ? { login: user.login, provider: user.provider } : null });
     return true;
   }
-  if (req.method === "GET" && url.pathname === "/api/auth/github") {
-    if (!authEnabled()) {
-      redirect(res, SITE_ORIGIN + "/?auth=unavailable");
+  const startMatch = url.pathname.match(/^\/api\/auth\/(github|google|kakao)$/);
+  if (req.method === "GET" && startMatch) {
+    const provider = startMatch[1];
+    if (!authEnabled(provider)) {
+      redirect(res, SITE_ORIGIN + "/?auth=unconfigured&provider=" + provider);
       return true;
     }
     const state = crypto.randomBytes(24).toString("base64url");
-    const target = new URL("https://github.com/login/oauth/authorize");
-    target.searchParams.set("client_id", process.env.GITHUB_CLIENT_ID);
-    target.searchParams.set("redirect_uri", SITE_ORIGIN + "/api/auth/callback");
-    target.searchParams.set("scope", "read:user");
-    target.searchParams.set("state", state);
-    redirect(res, target.toString(), [cookieHeader(STATE_COOKIE, state, 600)]);
+    redirect(res, buildAuthorizationUrl(provider, state), [cookieHeader(STATE_COOKIE, provider + ":" + state, 600)]);
     return true;
   }
-  if (req.method === "GET" && url.pathname === "/api/auth/callback") {
-    if (!authEnabled()) {
-      redirect(res, SITE_ORIGIN + "/?auth=unavailable", [cookieHeader(STATE_COOKIE, "", 0)]);
+  const callbackMatch = url.pathname.match(/^\/api\/auth\/callback\/(github|google|kakao)$/);
+  if (req.method === "GET" && callbackMatch) {
+    const provider = callbackMatch[1];
+    if (!authEnabled(provider)) {
+      redirect(res, SITE_ORIGIN + "/?auth=unconfigured&provider=" + provider, [cookieHeader(STATE_COOKIE, "", 0)]);
       return true;
     }
     const state = url.searchParams.get("state") || "";
-    if (!url.searchParams.get("code") || !state || state !== cookie(req, STATE_COOKIE)) {
+    if (!url.searchParams.get("code") || !equalSecret(cookie(req, STATE_COOKIE), provider + ":" + state)) {
       redirect(res, SITE_ORIGIN + "/?auth=failed", [cookieHeader(STATE_COOKIE, "", 0)]);
       return true;
     }
     try {
-      const tokenResponse = await fetch("https://github.com/login/oauth/access_token", {
-        method: "POST",
-        headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "RoboScript-Sim" },
-        body: JSON.stringify({ client_id: process.env.GITHUB_CLIENT_ID, client_secret: process.env.GITHUB_CLIENT_SECRET, code: url.searchParams.get("code"), redirect_uri: SITE_ORIGIN + "/api/auth/callback", state })
-      });
-      const tokenData = await tokenResponse.json();
-      if (!tokenResponse.ok || !tokenData.access_token) throw new Error("GitHub token exchange failed");
-      const userResponse = await fetch("https://api.github.com/user", {
-        headers: { Authorization: "Bearer " + tokenData.access_token, Accept: "application/vnd.github+json", "User-Agent": "RoboScript-Sim" }
-      });
-      const profile = await userResponse.json();
-      if (!userResponse.ok || !profile.id || !profile.login) throw new Error("GitHub profile lookup failed");
-      redirect(res, SITE_ORIGIN + "/?login=success", [cookieHeader(SESSION_COOKIE, createSession(profile), SESSION_TTL), cookieHeader(STATE_COOKIE, "", 0)]);
+      const accessToken = await exchangeCode(provider, url.searchParams.get("code"));
+      const profile = await loadProviderProfile(provider, accessToken);
+      redirect(res, SITE_ORIGIN + "/?login=success", [cookieHeader(SESSION_COOKIE, createSession(provider, profile), SESSION_TTL), cookieHeader(STATE_COOKIE, "", 0)]);
     } catch (error) {
-      console.error("GitHub sign-in failed:", error.message);
+      console.error(provider + " sign-in failed:", error.message);
       redirect(res, SITE_ORIGIN + "/?auth=failed", [cookieHeader(STATE_COOKIE, "", 0)]);
     }
     return true;
@@ -216,7 +223,7 @@ async function handler(req, res) {
   const user = sessionUser(req);
   if (url.pathname === "/api/runs" && ["GET", "POST"].includes(req.method)) {
     if (!user) {
-      send(req, res, 401, { ok: false, error: "Sign in with GitHub to view or save run records." });
+      send(req, res, 401, { ok: false, error: "Sign in to save runs or view personal history." });
       return;
     }
   }

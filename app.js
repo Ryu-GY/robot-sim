@@ -43,7 +43,7 @@ function command(msg){const reply=(result,error)=>s.worker&&s.worker.postMessage
 function onMessage(e){const m=e.data;if(m.type==="log"){log(m.message);return}if(m.type==="command"){try{command(m)}catch(err){s.worker&&s.worker.postMessage({type:"result",id:m.id,error:err.message})}return}if(m.type==="done"){finish("done");return}if(m.type==="error")finish("error",m.message)}
 function finish(kind,error){clearTimeout(s.watchdog);if(s.worker)s.worker.terminate();s.worker=null;s.running=false;if(kind==="error"){status("오류 발생","error");log(error||"코드 실행 오류","error")}else{if(Math.hypot(s.x-GOAL.x,s.y-GOAL.y)<GOAL.r+R)s.reached=true;status(s.reached?"목표 도착":"실행 완료",s.reached?"ok":"");log(s.reached?"미션 성공 · 목표에 도착했습니다.":"코드 실행이 끝났습니다.",s.reached?"ok":"")}buttons();metrics()}
 function stop(){clearTimeout(s.watchdog);if(s.worker)s.worker.terminate();s.worker=null;s.motion=null;s.running=false;status("중지됨");buttons();log("실행을 중지했습니다.","error")}
-function getBlockCommands(){return Array.from($("blocksWorkspace").querySelectorAll(".block-row")).map(row=>{const name=row.querySelector("select").value;const input=row.querySelector("input");return{name:name,value:name==="scan"?undefined:name==="log"?input.value:Number(input.value)}})}
+function getBlockCommands(){return Array.from($("blocksWorkspace").querySelectorAll(".block-piece")).map(block=>{const name=block.dataset.name;const input=block.querySelector("input");const direction=block.querySelector("[data-direction]");let value=name==="scan"?undefined:name==="log"?input.value:Number(input.value);if(direction)value*=Number(direction.value);if(name==="wait")value*=1000;return{name:name,value:value}})}
 function run(){if(s.running)return;const language=$("language").value;const source=$("code").value.trim();const blocks=language==="blocks"?getBlockCommands():undefined;if(language!=="blocks"&&!source){log("실행할 코드를 입력해 주세요.","error");return}s.language=language;s.running=true;status("실행 중","running");buttons();log(LANGUAGE_INFO[language].label+" 코드 실행을 시작합니다.");try{s.worker=new Worker("./control-worker.js");s.worker.onmessage=onMessage;s.worker.onerror=e=>finish("error",e.message);s.worker.postMessage({type:"run",language:language,code:source,blocks:blocks});s.watchdog=setTimeout(()=>{if(s.running){stop();log("60초 제한으로 자동 중지했습니다.","error")}},60000)}catch(e){finish("error",e.message)}}
 function reset(){if(s.running)stop();Object.assign(s,{x:START.x,y:START.y,a:0,trail:[{x:START.x,y:START.y}],scan:[],distance:0,time:0,hits:0,reached:false,motion:null});status("대기 중");metrics();draw();log("시뮬레이터를 초기화했습니다.")}
 function tick(t){if(!s.last)s.last=t;const dt=Math.min((t-s.last)/1000,.05);s.last=t;if(s.running){s.time+=dt;const m=s.motion;if(m){if(m.kind==="move"){const d=Math.min(m.left,125*s.speed*dt),a=s.a*Math.PI/180,x=s.x+Math.cos(a)*d*m.dir,y=s.y+Math.sin(a)*d*m.dir;if(collide(x,y)){s.hits++;metrics();log("충돌 감지 · 이동 중단","error");finishMotion({error:"Collision detected."})}else{s.x=x;s.y=y;s.distance+=d;m.left-=d;const p=s.trail[s.trail.length-1];if(Math.hypot(p.x-x,p.y-y)>4)s.trail.push({x:x,y:y});if(m.left<=.01)finishMotion({ok:true})}}else{const d=Math.min(m.left,110*s.speed*dt);s.a=(s.a+d*m.dir+360)%360;m.left-=d;if(m.left<=.01)finishMotion({ok:true})}}
@@ -55,23 +55,55 @@ const codeEditor=$("code");
 const editRow=document.querySelector(".editrow");
 const blocksPanel=$("blocksPanel");
 const blocksWorkspace=$("blocksWorkspace");
-function createBlock(name="forward",value="100"){
- const row=document.createElement("div");row.className="block-row";
- const index=document.createElement("span");index.className="block-index";
- const select=document.createElement("select");select.setAttribute("aria-label","블록 동작");
- [["forward","앞으로 / 뒤로 이동"],["turn","제자리 회전"],["setSpeed","속도 설정"],["wait","잠시 대기"],["scan","거리 센서 확인"],["log","실행 로그 출력"]].forEach(([v,label])=>{const option=document.createElement("option");option.value=v;option.textContent=label;select.append(option)});
- const input=document.createElement("input");input.setAttribute("aria-label","블록 값");
- const moveUp=document.createElement("button");moveUp.type="button";moveUp.textContent="↑";moveUp.title="위로 이동";moveUp.setAttribute("aria-label","블록 위로 이동");moveUp.onclick=()=>{if(row.previousElementSibling)blocksWorkspace.insertBefore(row,row.previousElementSibling);refreshBlockIndexes()};
- const moveDown=document.createElement("button");moveDown.type="button";moveDown.textContent="↓";moveDown.title="아래로 이동";moveDown.setAttribute("aria-label","블록 아래로 이동");moveDown.onclick=()=>{if(row.nextElementSibling)blocksWorkspace.insertBefore(row.nextElementSibling,row);refreshBlockIndexes()};
- const remove=document.createElement("button");remove.type="button";remove.textContent="×";remove.title="블록 삭제";remove.setAttribute("aria-label","블록 삭제");remove.onclick=()=>{row.remove();refreshBlockIndexes()};
- function update(){const op=select.value;input.disabled=op==="scan";input.type=op==="log"?"text":"number";input.step=op==="setSpeed"?"0.25":"any";input.min=op==="setSpeed"?"0.25":"";input.max=op==="setSpeed"?"2":"";input.placeholder=op==="log"?"메시지":op==="wait"?"밀리초":op==="setSpeed"?"0.25–2x":op==="turn"?"각도 (°)":"거리 (px)";if(op==="scan")input.value="";else if(!input.value)input.value=op==="log"?"센서를 확인해 보세요":op==="wait"?"500":op==="setSpeed"?"1":"100"}
- select.value=name;input.value=value;select.onchange=update;update();row.append(index,select,input,moveUp,moveDown,remove);blocksWorkspace.append(row);refreshBlockIndexes();
+const blockPalette=$("blockPalette");
+const blockCategoryButtons=Array.from(document.querySelectorAll(".block-category"));
+const BLOCK_LIBRARY={
+ forward:{label:"이동",kind:"move",unit:"px",value:130,category:"move"},
+ turn:{label:"제자리에서",kind:"move",unit:"° 회전",value:90,category:"move"},
+ setSpeed:{label:"속도를",kind:"control",unit:"배로 설정",value:1,category:"move"},
+ wait:{label:"기다리기",kind:"control",unit:"초",value:1,category:"control"},
+ scan:{label:"거리 센서 측정",kind:"sensor",unit:"",value:"",category:"sensor"},
+ log:{label:"로그 출력",kind:"output",unit:"",value:"목표를 향해 이동합니다",category:"output"}
+};
+let draggedBlock=null;
+function createBlock(name,rawValue){
+ const meta=BLOCK_LIBRARY[name];if(!meta)return null;
+ const block=document.createElement("div");block.className="block-piece block-"+meta.kind;block.dataset.name=name;block.draggable=true;
+ const label=document.createElement("span");label.className="block-label";label.textContent=meta.label;block.append(label);
+ let direction=null;
+ if(name==="forward"||name==="turn"){
+  direction=document.createElement("select");direction.dataset.direction="true";direction.setAttribute("aria-label",name==="forward"?"이동 방향":"회전 방향");
+  const choices=name==="forward"?[["1","앞으로"],["-1","뒤로"]]:[["-1","왼쪽"],["1","오른쪽"]];
+  choices.forEach(([value,text])=>{const option=document.createElement("option");option.value=value;option.textContent=text;direction.append(option)});
+  block.append(direction);
+ }
+ let input=null;
+ if(name!=="scan"){
+  input=document.createElement("input");input.setAttribute("aria-label",meta.label+" 값");input.type=name==="log"?"text":"number";input.value=rawValue===undefined?meta.value:name==="turn"||name==="forward"?Math.abs(Number(rawValue)):rawValue;input.step=name==="setSpeed"?"0.25":name==="wait"?"0.1":"any";
+  if(name==="setSpeed"){input.min="0.25";input.max="2"}if(name==="wait"){input.min="0";input.max="30"}
+  if(direction&&rawValue!==undefined)direction.value=Number(rawValue)<0?"-1":"1";
+  block.append(input);
+  if(meta.unit){const unit=document.createElement("span");unit.className="block-unit";unit.textContent=meta.unit;block.append(unit)}
+ }
+ const remove=document.createElement("button");remove.type="button";remove.textContent="×";remove.title="블록 제거";remove.setAttribute("aria-label","블록 제거");remove.onclick=()=>{block.remove();updateBlockHint()};block.append(remove);
+ block.addEventListener("dragstart",event=>{draggedBlock=block;block.classList.add("dragging");event.dataTransfer.effectAllowed="move";event.dataTransfer.setData("text/plain","existing-block")});
+ block.addEventListener("dragend",()=>{block.classList.remove("dragging");draggedBlock=null;clearDropMarkers()});
+ return block;
 }
-function refreshBlockIndexes(){blocksWorkspace.querySelectorAll(".block-row").forEach((row,index)=>row.querySelector(".block-index").textContent=String(index+1))}
-function loadExample(){const language=languageSelect.value;if(language==="blocks"){blocksWorkspace.replaceChildren();[["forward","130"],["turn","-90"],["forward","335"],["turn","90"],["forward","580"]].forEach(([n,v])=>createBlock(n,v));return}codeEditor.value=EXAMPLES[language]||EXAMPLES.ros2;codeDrafts[language]=codeEditor.value;lines()}
+function updateBlockHint(){const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint)hint.hidden=Boolean(blocksWorkspace.querySelector(".block-piece"))}
+function addBlock(name,value,before=null){const block=createBlock(name,value);if(!block)return;const hint=blocksWorkspace.querySelector(".block-drop-hint");blocksWorkspace.insertBefore(block,before||hint||null);updateBlockHint()}
+function clearDropMarkers(){blocksWorkspace.querySelectorAll(".drop-before,.drop-after").forEach(block=>block.classList.remove("drop-before","drop-after"))}
+function dropTarget(event){const target=event.target.closest(".block-piece");if(!target||target===draggedBlock)return{target:null,before:blocksWorkspace.querySelector(".block-drop-hint")};const before=event.clientY<target.getBoundingClientRect().top+target.offsetHeight/2;target.classList.toggle("drop-before",before);target.classList.toggle("drop-after",!before);return{target:target,before:before?target:target.nextElementSibling}}
+function renderPalette(category){blockPalette.replaceChildren();Object.entries(BLOCK_LIBRARY).filter(([,meta])=>meta.category===category).forEach(([name,meta])=>{const button=document.createElement("button");button.type="button";button.className="palette-block palette-"+meta.kind;button.textContent=meta.label+(name==="forward"?" · 앞으로 이동":name==="turn"?" · 회전":name==="setSpeed"?" · 속도":name==="wait"?" · 대기":name==="scan"?" · 센서":" · 메시지");button.draggable=true;button.setAttribute("aria-label",button.textContent+" 블록을 끌거나 클릭해 추가");button.onclick=()=>addBlock(name);button.addEventListener("dragstart",event=>{draggedBlock=null;event.dataTransfer.effectAllowed="copy";event.dataTransfer.setData("text/plain","new:"+name)});blockPalette.append(button)})}
+blockCategoryButtons.forEach(button=>button.addEventListener("click",()=>{blockCategoryButtons.forEach(item=>item.classList.toggle("active",item===button));renderPalette(button.dataset.category)}));
+renderPalette("move");
+blocksWorkspace.addEventListener("dragover",event=>{event.preventDefault();clearDropMarkers();dropTarget(event);const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint&&!blocksWorkspace.querySelector(".block-piece"))hint.classList.add("drag-over")});
+blocksWorkspace.addEventListener("dragleave",event=>{if(!blocksWorkspace.contains(event.relatedTarget)){clearDropMarkers();const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint)hint.classList.remove("drag-over")}});
+blocksWorkspace.addEventListener("drop",event=>{event.preventDefault();const location=dropTarget(event);const name=event.dataTransfer.getData("text/plain");if(draggedBlock){if(location.target){if(location.before)blocksWorkspace.insertBefore(draggedBlock,location.target);else blocksWorkspace.insertBefore(draggedBlock,location.target.nextElementSibling)}else blocksWorkspace.insertBefore(draggedBlock,location.before||null)}else if(name.startsWith("new:")){addBlock(name.slice(4),undefined,location.before)}clearDropMarkers();const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint)hint.classList.remove("drag-over");updateBlockHint()});
+function loadExample(){const language=languageSelect.value;if(language==="blocks"){blocksWorkspace.querySelectorAll(".block-piece").forEach(block=>block.remove());[[ "forward",130 ],[ "turn",-90 ],[ "forward",335 ],[ "turn",90 ],[ "forward",580 ]].forEach(([name,value])=>addBlock(name,value));return}codeEditor.value=EXAMPLES[language]||EXAMPLES.ros2;codeDrafts[language]=codeEditor.value;lines()}
 function updateEditorLanguage(){if(s.language&&s.language!=="blocks")codeDrafts[s.language]=codeEditor.value;const next=languageSelect.value;s.language=next;const info=LANGUAGE_INFO[next];$("filename").textContent=info.file;$("editorStatus").textContent="READY";document.querySelector(".editor .sub").textContent=info.hint;const isBlocks=next==="blocks";blocksPanel.hidden=!isBlocks;editRow.hidden=isBlocks;if(!isBlocks){codeEditor.value=codeDrafts[next]||EXAMPLES[next]||EXAMPLES.ros2;lines()}else if(!blocksWorkspace.children.length)loadExample();const prefixes={javascript:"await ",python:"",java:"",ros2:"await "};const suffixes={javascript:"",python:"",java:";",ros2:""};const methods=["forward(px)","turn(deg)","scan()","wait(ms)","setSpeed(x)"];document.querySelectorAll(".apirow code").forEach((code,index)=>{code.textContent=isBlocks?["이동 블록 · 거리(px)","회전 블록 · 각도(deg)","센서 블록","대기 블록 · 시간(ms)","속도 블록 · 배율(x)"][index]:(prefixes[next]||"")+"robot."+methods[index]+(suffixes[next]||"")});document.querySelector(".tip").innerHTML="<b>TIP</b>"+(next==="blocks"?"블록을 위에서 아래 순서대로 실행합니다.":next==="javascript"||next==="ros2"?"동작 명령에 await를 붙여 순서대로 실행합니다.":next==="java"?"각 로봇 명령 끝에 세미콜론(;)을 붙여 주세요.":"한 줄에 로봇 명령 하나를 입력하면 순서대로 실행합니다." )}
 languageSelect.addEventListener("change",updateEditorLanguage);
-$("addBlock").addEventListener("click",()=>createBlock());
+$("clearBlocks").addEventListener("click",()=>{blocksWorkspace.querySelectorAll(".block-piece").forEach(block=>block.remove());updateBlockHint()});
 $("run").onclick=run;$("stop").onclick=stop;$("reset").onclick=reset;$("example").onclick=()=>{loadExample();log("예제 코드를 불러왔습니다.")};$("clear").onclick=()=>{$("output").innerHTML='<div class="log muted"><time>--:--</time><span>로그를 지웠습니다.</span></div>'};
 updateEditorLanguage();
 $("speed").oninput=e=>{s.speed=Number(e.target.value);$("speedLabel").textContent=s.speed.toFixed(1)+"x"};
@@ -86,7 +118,7 @@ document.head.appendChild(boardStyle);
 
 const board = document.createElement("section");
 board.className = "leaderboard";
-board.innerHTML = '<div class="lb-head"><div><small>PLAYER RECORDS</small><b>리더보드</b></div><span id="lbStatus" class="lb-status">연결 확인 중</span><button id="lbRefresh" type="button">새로고침</button></div><label class="lb-input" hidden>GitHub <input id="playerName" maxlength="24" value="Pilot" autocomplete="nickname" readonly></label><button id="lbSubmit" class="lb-submit" type="button" disabled hidden>실행 기록 제출</button><small class="lb-note">리더보드는 공개됩니다. 실행 기록 저장과 개인 기록 조회는 GitHub 로그인이 필요하며 제어 코드는 저장하지 않습니다.</small><ol id="lbList" class="lb-list"><li class="lb-empty">기록을 불러오는 중…</li></ol><div class="lb-history-head">내 최근 실행</div><ul id="historyList" class="history-list"><li class="lb-empty">별명을 입력하면 기록을 확인합니다.</li></ul>';
+board.innerHTML = '<div class="lb-head"><div><small>PLAYER RECORDS</small><b>리더보드</b></div><span id="lbStatus" class="lb-status">연결 확인 중</span><button id="lbRefresh" type="button">새로고침</button></div><label class="lb-input" hidden>계정 <input id="playerName" maxlength="24" value="Pilot" autocomplete="nickname" readonly></label><button id="lbSubmit" class="lb-submit" type="button" disabled hidden>실행 기록 제출</button><small class="lb-note">리더보드는 공개됩니다. 계정 표시 이름·언어·주행 지표가 표시되며, 저장과 개인 기록 조회는 로그인해야 합니다. 제어 코드는 저장하지 않습니다.</small><ol id="lbList" class="lb-list"><li class="lb-empty">기록을 불러오는 중…</li></ol><div class="lb-history-head">내 최근 실행</div><ul id="historyList" class="history-list"><li class="lb-empty">별명을 입력하면 기록을 확인합니다.</li></ul>';
 document.querySelector(".objective").insertAdjacentElement("beforebegin", board);
 
 const API_BASE = location.hostname === "localhost" ? "http://localhost:3001/api" : "/api";
@@ -97,40 +129,72 @@ const submitButton = document.getElementById("lbSubmit");
 const playerInput = document.getElementById("playerName");
 const loginButton = document.getElementById("loginButton");
 let currentUser = null;
+const PROVIDER_LABELS = { github: "GitHub", google: "Google", kakao: "카카오" };
+const loginDialog = document.getElementById("loginDialog");
+const loginHint = document.getElementById("loginHint");
+const providerButtons = Array.from(loginDialog.querySelectorAll("[data-provider]"));
+
+function updateProviderOptions(enabledProviders) {
+  const enabled = new Set(enabledProviders || []);
+  providerButtons.forEach(button => { button.disabled = !enabled.has(button.dataset.provider); });
+  loginHint.textContent = enabled.size
+    ? "로그인을 선택하면 해당 계정으로 인증합니다."
+    : "Render 환경변수에 각 OAuth Client ID·Secret과 SESSION_SECRET을 설정해야 활성화됩니다.";
+}
 
 async function initializeAuth() {
   const params = new URLSearchParams(location.search);
   try {
     const response = await fetch(API_BASE + "/auth/me", { credentials: "same-origin" });
     const data = await response.json();
+    updateProviderOptions(data.enabledProviders);
     currentUser = data.authenticated ? data.user : null;
     if (currentUser) {
-      loginButton.textContent = currentUser.login + " · 로그아웃";
+      loginButton.textContent = "로그아웃";
+      loginButton.title = PROVIDER_LABELS[currentUser.provider] + " · " + currentUser.login;
       playerInput.value = currentUser.login;
       playerInput.readOnly = true;
     } else {
       loginButton.textContent = "로그인";
+      loginButton.removeAttribute("title");
     }
   } catch (_) {
     currentUser = null;
+    updateProviderOptions([]);
     loginButton.textContent = "로그인";
   }
   await refreshLeaderboard();
-  if (params.get("auth") === "unavailable") log("GitHub 로그인을 사용하려면 Render에 OAuth 앱 설정을 추가해야 합니다.", "error");
-  else if (params.get("auth") === "failed") log("GitHub 로그인에 실패했습니다. 다시 시도해 주세요.", "error");
+  if (params.get("auth") === "unconfigured") {
+    const provider = params.get("provider");
+    loginHint.textContent = (PROVIDER_LABELS[provider] || "해당") + " 로그인을 켜려면 Render 환경변수에 OAuth 앱 정보를 설정해야 합니다.";
+    if (!loginDialog.open) loginDialog.showModal();
+    log("선택한 로그인 제공자가 아직 설정되지 않았습니다.", "error");
+  } else if (params.get("auth") === "failed") {
+    if (!loginDialog.open) loginDialog.showModal();
+    loginHint.textContent = "로그인에 실패했습니다. 제공자 설정과 콜백 주소를 확인해 주세요.";
+    log("로그인에 실패했습니다. 다시 시도해 주세요.", "error");
+  } else if (params.has("login")) {
+    log("로그인했습니다. 실행 기록을 제출할 수 있습니다.", "ok");
+  }
   if (params.has("auth") || params.has("login")) history.replaceState({}, "", location.pathname);
 }
 
 loginButton.addEventListener("click", async function () {
-  if (!currentUser) { location.assign(API_BASE + "/auth/github"); return; }
+  if (!currentUser) { loginDialog.showModal(); return; }
   try {
     await fetch(API_BASE + "/auth/logout", { method: "POST", credentials: "same-origin" });
     currentUser = null;
     loginButton.textContent = "로그인";
+    loginButton.removeAttribute("title");
     playerInput.readOnly = false;
     await refreshLeaderboard();
   } catch (_) { log("로그아웃을 완료하지 못했습니다.", "error"); }
 });
+
+document.getElementById("closeLogin").addEventListener("click", () => loginDialog.close());
+providerButtons.forEach(button => button.addEventListener("click", () => {
+  location.assign(API_BASE + "/auth/" + button.dataset.provider);
+}));
 
 function emptyList(target, message) {
   const row = document.createElement("li");

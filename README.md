@@ -30,21 +30,61 @@ The Render free web service can spin down when idle. The free Postgres database 
 
 - ROS 2 is selected by default. This is a browser-side ROS-style adapter for the simulator's robot API; it does not start a native ROS 2 / `rclpy` runtime.
 - Python and Java modes execute the supported robot API statements only (`robot.forward`, `robot.turn`, `robot.setSpeed`, `robot.wait`, `robot.scan`, and logging). Variables, loops, functions, and general Python or Java programs are not executed.
-- JavaScript keeps the original async robot API. Block coding builds the same supported command sequence without typing code.
+- JavaScript keeps the original async robot API. In block mode, drag command blocks from the themed palette into the workspace; drop them between blocks to build or reorder a command stack.
+
+## Theme color palettes
+
+The simulator uses one shared layout with two theme palettes. The theme switch changes semantic CSS variables, so the canvas, editor, blocks, dialogs, and controls stay consistent.
+
+| Semantic token | Midnight Plum | Neon Porcelain | Used for |
+|---|---:|---:|---|
+| Semantic token | Midnight Plum | Neon Porcelain | Used for |
+|---|---:|---:|---|
+| --bg | #100d18 | #f6f1eb | Page background |
+| --header | #13101b | #fffaf4 | Top navigation |
+| --panel | #191521 | #fffdf9 | Main cards |
+| --panel-top | #211a2b | #fffdf9 | Card highlights |
+| --surface | #211a2b | #f0e8e0 | Inputs and controls |
+| --line | #3b3047 | #ded2cb | Borders |
+| --soft | #2a2234 | #eee6e0 | Soft dividers |
+| --text | #f5eff8 | #28212d | Primary text |
+| --muted | #b3a6b9 | #756b7b | Secondary text |
+| --label | #a596b1 | #675a70 | Field labels |
+| --lime (violet accent) | #a78bc8 | #76558f | Primary actions and movement/output blocks |
+| --cyan | #54d8e8 | #216f82 | Sensors and status |
+| --accent-2 | #d7b28e | #9b6089 | Control blocks and secondary accent |
+| --buttontext | #191321 | #ffffff | Text on primary blocks |
+| --scene | #09070e | #f1eaf5 | Robot simulation canvas |
+| --scene-border | #392b44 | #d6c4df | Canvas boundary |
+| --scene-grid | #2a2035 | #d9cce1 | Canvas and block workspace grid |
+| --code-bg | #120f19 | #fffdf9 | Code editor background |
+| --code-text | #e9dfed | #302638 | Code text |
+| --metric-bg | #120f1988 | #eee6e088 | Metric panels |
+| --tip-bg | #241b2b | #f1eaf5 | Tip callout |
+| --tip-line | #4b3455 | #d4c4df | Tip border |
+| --objective-bg | #1d1724 | #eee6e0 | Mission objective |
+
+Block colors are semantic rather than hard-coded: movement and output use --lime, sensors use --cyan, and control blocks use --accent-2. The light theme therefore uses its own muted violet/teal/rose shades while preserving the same block categories.
 
 ## Sign-in and run records
 
-The public leaderboard is visible without signing in. Submitting a run and viewing personal run history require GitHub sign-in. The API verifies a signed, HTTP-only session cookie and uses the GitHub account ID as the record owner. It stores the account name, selected language, and run metrics; control code is never sent to the server. Existing anonymous runs remain visible as legacy public leaderboard entries, but cannot be attributed to a GitHub account or shown in personal history.
+The public leaderboard is visible without signing in. Submitting a run and viewing personal run history require an account sign-in. GitHub, Google, and Kakao sign-in use provider OAuth. The API verifies a signed, HTTP-only session cookie and namespaces each account ID by provider. It stores the display name, selected language, and run metrics; control code is never sent to the server. Existing anonymous runs remain visible as legacy public leaderboard entries, but cannot be attributed to an account or shown in personal history.
 
-To enable GitHub sign-in, create a free GitHub OAuth App with this callback URL:
+Register one web OAuth application with each provider you want to enable. Follow the provider setup guides for [GitHub](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app), [Google](https://developers.google.com/identity/protocols/oauth2/web-server), and [Kakao](https://developers.kakao.com/docs/ko/kakaologin/common). Set these callback URLs:
 
-    https://robot-sim-psi.vercel.app/api/auth/callback
+- GitHub: https://robot-sim-psi.vercel.app/api/auth/callback/github
+- Google: https://robot-sim-psi.vercel.app/api/auth/callback/google
+- Kakao: https://robot-sim-psi.vercel.app/api/auth/callback/kakao
 
-Set these variables on the Render API service (the session secret should be a random value of at least 32 characters):
+Set the provider credentials and a random session secret of at least 32 characters on the Render API service:
 
-- `GITHUB_CLIENT_ID`
-- `GITHUB_CLIENT_SECRET`
-- `SESSION_SECRET`
-- `APP_ORIGIN=https://robot-sim-psi.vercel.app`
+- GITHUB_CLIENT_ID
+- GITHUB_CLIENT_SECRET
+- GOOGLE_CLIENT_ID
+- GOOGLE_CLIENT_SECRET
+- KAKAO_REST_API_KEY (Kakao Developers REST API key)
+- KAKAO_CLIENT_SECRET (optional unless enabled in Kakao Developers)
+- SESSION_SECRET
+- APP_ORIGIN=https://robot-sim-psi.vercel.app
 
-The API fails closed: until the GitHub OAuth variables are set, run-record submission and personal-history endpoints reject requests. The public leaderboard remains readable.
+For Kakao, enable Kakao Login and the profile/nickname consent items in Kakao Developers. Each provider button becomes available when its required credentials and SESSION_SECRET are configured. The public leaderboard remains readable when a provider is not configured.
