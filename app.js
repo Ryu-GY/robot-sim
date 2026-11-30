@@ -308,6 +308,29 @@ async function loadAdminOverview() {
       adminCell(row, account.nickname || "미설정");
       adminCell(row, account.run_count);
       adminCell(row, account.last_login_at ? new Date(account.last_login_at).toLocaleString() : "—");
+      const actions = document.createElement("td");
+      if (!account.is_self) {
+        const removeAccount = document.createElement("button");
+        removeAccount.type = "button";
+        removeAccount.className = "admin-delete";
+        removeAccount.textContent = "탈퇴 처리";
+        removeAccount.onclick = async () => {
+          const provider = PROVIDER_LABELS[account.provider] || account.provider;
+          if (!window.confirm(provider + " · " + account.account_name + " 계정을 탈퇴 처리할까요? 닉네임과 실행 기록도 모두 삭제되며 복구할 수 없습니다.")) return;
+          removeAccount.disabled = true;
+          try {
+            const providerId = account.user_id.slice(account.provider.length + 1);
+            const res = await fetch(API_BASE + "/admin/accounts/" + encodeURIComponent(account.provider) + "/" + encodeURIComponent(providerId), { method: "DELETE", credentials: "same-origin" });
+            const payload = await res.json();
+            if (!res.ok) throw new Error(payload.error || "계정을 삭제하지 못했습니다.");
+            adminStatus.textContent = "계정과 실행 기록 " + payload.deletedRuns + "개를 삭제했습니다.";
+            await loadAdminOverview();
+            await refreshLeaderboard();
+          } catch (error) { adminStatus.textContent = error.message; removeAccount.disabled = false; }
+        };
+        actions.append(removeAccount);
+      } else actions.textContent = "관리자 계정";
+      row.append(actions);
       adminAccounts.append(row);
     });
     (data.entries || []).forEach(entry => {
@@ -321,7 +344,7 @@ async function loadAdminOverview() {
       const remove = document.createElement("button"); remove.type = "button"; remove.className = "admin-delete"; remove.textContent = "삭제"; remove.onclick = async () => { if (!window.confirm("이 실행 기록을 삭제할까요? 삭제하면 복구할 수 없습니다.")) return; remove.disabled = true; try { const res = await fetch(API_BASE + "/admin/runs/" + encodeURIComponent(entry.id), { method: "DELETE", credentials: "same-origin" }); const payload = await res.json(); if (!res.ok) throw new Error(payload.error); adminStatus.textContent = "기록을 삭제했습니다."; await loadAdminOverview(); await refreshLeaderboard(); } catch (error) { adminStatus.textContent = error.message; remove.disabled = false; } };
       actions.append(save, remove); row.append(actions); adminEntries.append(row);
     });
-    if (!(data.accounts || []).length) { const row = document.createElement("tr"); adminCell(row, "등록된 로그인 계정이 없습니다."); adminAccounts.append(row); }
+    if (!(data.accounts || []).length) { const row = document.createElement("tr"); const cell = adminCell(row, "등록된 로그인 계정이 없습니다."); cell.colSpan = 6; adminAccounts.append(row); }
     if (!(data.entries || []).length) { const row = document.createElement("tr"); adminCell(row, "저장된 실행 기록이 없습니다."); adminEntries.append(row); }
     adminStatus.textContent = "계정 " + (data.accounts || []).length + "개 · 기록 " + (data.entries || []).length + "개";
   } catch (error) { adminStatus.textContent = error.message; }

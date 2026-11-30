@@ -120,6 +120,10 @@ async function saveAccount(user) {
   if (!user) return;
   await pool.query("INSERT INTO user_accounts (user_id, provider, account_name, last_login_at) VALUES ($1, $2, $3, NOW()) ON CONFLICT (user_id) DO UPDATE SET provider = EXCLUDED.provider, account_name = EXCLUDED.account_name, last_login_at = NOW()", [user.id, user.provider, user.login]);
 }
+async function accountWithdrawn(userId) {
+  const result = await pool.query("SELECT 1 FROM withdrawn_accounts WHERE user_id = $1", [userId]);
+  return result.rowCount > 0;
+}
 function authEnabled(provider) {
   return hasSessionSecret() && (provider ? providerCredentials(provider) : PROVIDER_IDS.some(providerCredentials));
 }
@@ -210,6 +214,10 @@ async function loadProviderProfile(provider, accessToken) {
 async function handleAuth(req, res, url) {
   if (req.method === "GET" && url.pathname === "/api/auth/me") {
     const user = sessionUser(req);
+    if (user && await accountWithdrawn(user.id)) {
+      send(req, res, 200, { enabledProviders: enabledProviders(), authenticated: false, user: null }, { "Set-Cookie": cookieHeader(SESSION_COOKIE, "", 0) });
+      return true;
+    }
     if (user) await saveAccount(user);
     send(req, res, 200, { enabledProviders: enabledProviders(), authenticated: Boolean(user), user: user ? { login: user.login, provider: user.provider, isAdmin: isAdmin(user) } : null });
     return true;
@@ -240,7 +248,9 @@ async function handleAuth(req, res, url) {
     try {
       const accessToken = await exchangeCode(provider, url.searchParams.get("code"));
       const profile = await loadProviderProfile(provider, accessToken);
-      await saveAccount({ id: provider + ":" + String(profile.id), provider, login: profile.login });
+      const account = { id: provider + ":" + String(profile.id), provider, login: profile.login };
+      await pool.query("DELETE FROM withdrawn_accounts WHERE user_id = $1", [account.id]);
+      await saveAccount(account);
       redirect(res, SITE_ORIGIN + "/?login=success", [cookieHeader(SESSION_COOKIE, createSession(provider, profile), SESSION_TTL), cookieHeader(STATE_COOKIE, "", 0)]);
     } catch (error) {
       console.error(provider + " sign-in failed:", error.message);
@@ -274,6 +284,10 @@ async function handler(req, res) {
   }
 
   const user = sessionUser(req);
+  if (user && await accountWithdrawn(user.id)) {
+    send(req, res, 401, { ok: false, error: "이 계정은 탈퇴 처리되었습니다. 다시 이용하려면 로그인해 주세요." }, { "Set-Cookie": cookieHeader(SESSION_COOKIE, "", 0) });
+    return;
+  }
   if (url.pathname.startsWith("/api/admin/")) {
     if (!user || !isAdmin(user)) {
       send(req, res, user ? 403 : 401, { ok: false, error: "관리자 권한이 없습니다." });
@@ -281,10 +295,33 @@ async function handler(req, res) {
     }
     if (req.method === "GET" && url.pathname === "/api/admin/overview") {
       const [accounts, entries] = await Promise.all([
-        pool.query("SELECT a.user_id, a.provider, a.account_name, a.last_login_at, p.nickname, COUNT(r.id)::int AS run_count FROM user_accounts a LEFT JOIN user_profiles p USING (user_id) LEFT JOIN runs r USING (user_id) GROUP BY a.user_id, a.provider, a.account_name, a.last_login_at, p.nickname ORDER BY a.last_login_at DESC LIMIT 500"),
+        pool.query("SELECT a.user_id, a.provider, a.account_name, a.last_login_at, p.nickname, COUNT(r.id)::int AS run_count, (a.user_id = $1) AS is_self FROM user_accounts a LEFT JOIN user_profiles p USING (user_id) LEFT JOIN runs r USING (user_id) GROUP BY a.user_id, a.provider, a.account_name, a.last_login_at, p.nickname ORDER BY a.last_login_at DESC", [user.id]),
         pool.query("SELECT r.id, r.user_id, a.provider, a.account_name, r.player_name, r.message, r.language, r.success, r.score, r.distance_px, r.duration_ms, r.collisions, r.created_at FROM runs r LEFT JOIN user_accounts a USING (user_id) WHERE r.success = TRUE ORDER BY r.created_at DESC LIMIT 500")
       ]);
       send(req, res, 200, { ok: true, accounts: accounts.rows, entries: entries.rows });
+      return;
+    }
+    const accountMatch = url.pathname.match(/^\/api\/admin\/accounts\/(github|google|kakao)\/([^/]+)$/);
+    if (accountMatch && req.method === "DELETE") {
+      let providerId;
+      try { providerId = decodeURIComponent(accountMatch[2]); }
+      catch (_) { send(req, res, 400, { ok: false, error: "잘못된 계정 식별자입니다." }); return; }
+      const targetId = accountMatch[1] + ":" + providerId;
+      if (targetId === user.id) { send(req, res, 400, { ok: false, error: "관리자 본인 계정은 이 화면에서 탈퇴 처리할 수 없습니다." }); return; }
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const runs = await client.query("DELETE FROM runs WHERE user_id = $1", [targetId]);
+        await client.query("DELETE FROM user_profiles WHERE user_id = $1", [targetId]);
+        const account = await client.query("DELETE FROM user_accounts WHERE user_id = $1 RETURNING user_id", [targetId]);
+        if (!account.rowCount) { await client.query("ROLLBACK"); send(req, res, 404, { ok: false, error: "계정을 찾을 수 없습니다." }); return; }
+        await client.query("INSERT INTO withdrawn_accounts (user_id) VALUES ($1) ON CONFLICT (user_id) DO UPDATE SET withdrawn_at = NOW()", [targetId]);
+        await client.query("COMMIT");
+        send(req, res, 200, { ok: true, deletedRuns: runs.rowCount });
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally { client.release(); }
       return;
     }
     const editMatch = url.pathname.match(/^\/api\/admin\/runs\/(\d+)$/);
@@ -420,6 +457,8 @@ async function start() {
   await pool.query("CREATE INDEX IF NOT EXISTS runs_user_created_idx ON runs (user_id, created_at DESC)");
   await pool.query("CREATE TABLE IF NOT EXISTS user_profiles (user_id TEXT PRIMARY KEY, nickname VARCHAR(24) NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
   await pool.query("CREATE TABLE IF NOT EXISTS user_accounts (user_id TEXT PRIMARY KEY, provider VARCHAR(16) NOT NULL, account_name VARCHAR(80) NOT NULL, last_login_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+  await pool.query("CREATE TABLE IF NOT EXISTS withdrawn_accounts (user_id TEXT PRIMARY KEY, withdrawn_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+  await pool.query("INSERT INTO user_accounts (user_id, provider, account_name, last_login_at) SELECT user_id, split_part(user_id, ':', 1), '이전 계정 ID ' || substring(user_id from position(':' in user_id) + 1), COALESCE(MAX(seen_at), NOW()) FROM (SELECT user_id, updated_at AS seen_at FROM user_profiles UNION ALL SELECT user_id, created_at AS seen_at FROM runs WHERE user_id IS NOT NULL) old_accounts WHERE user_id ~ '^(github|google|kakao):[^:]+$' AND NOT EXISTS (SELECT 1 FROM withdrawn_accounts withdrawn WHERE withdrawn.user_id = old_accounts.user_id) GROUP BY user_id ON CONFLICT (user_id) DO NOTHING");
   server.listen(PORT, "0.0.0.0", function () { console.log("RoboScript API listening on port " + PORT); });
 }
 

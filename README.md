@@ -73,6 +73,8 @@ Block colors are semantic rather than hard-coded: movement and output use --lime
 
 The public leaderboard is visible without signing in. Submitting a run and viewing personal run history require an account sign-in. GitHub, Google, and Kakao sign-in use provider OAuth. On first sign-in, users choose a 2–24 character nickname; it can be changed later from My Page. The profile nickname is stored in PostgreSQL and applied to past and future run records. The API verifies a signed, HTTP-only session cookie and namespaces each account ID by provider. It stores the display name, selected language, and run metrics; control code is never sent to the server. Existing anonymous runs remain visible as legacy public leaderboard entries, but cannot be attributed to an account or shown in personal history.
 
+The admin dashboard is restricted to the configured GitHub account. It indexes provider usernames on login and backfills account IDs from existing profiles and run history. Admin account withdrawal deletes that account's profile and run records and invalidates the current session; a later OAuth sign-in starts a fresh account.
+
 Register one web OAuth application with each provider you want to enable. Follow the provider setup guides for [GitHub](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app), [Google](https://developers.google.com/identity/protocols/oauth2/web-server), and [Kakao](https://developers.kakao.com/docs/ko/kakaologin/common). Set these callback URLs:
 
 - GitHub: https://robot-sim-psi.vercel.app/api/auth/callback/github
