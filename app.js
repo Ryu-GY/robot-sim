@@ -29,6 +29,21 @@ function drawRobotFrame(angle,column,opacity){
 }
 function resize(){const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;cv.width=Math.round(r.width*d);cv.height=Math.round(r.height*d);c.setTransform(cv.width/W,0,0,cv.height/H,0,0);draw()}
 function collide(x,y){if(x<R+8||x>W-R-8||y<R+8||y>H-R-8)return true;return OB.some(o=>{const a=Math.max(o.x,Math.min(x,o.x+o.w)),b=Math.max(o.y,Math.min(y,o.y+o.h));return (x-a)**2+(y-b)**2<R**2})}
+function randomizeWalls(){
+ const placed=[],safePoints=[{x:START.x,y:START.y,r:75},{x:GOAL.x,y:GOAL.y,r:GOAL.r+45},{x:s.x,y:s.y,r:R+45}];
+ for(const wall of OB){
+  let candidate=null;
+  for(let attempt=0;attempt<2400&&!candidate;attempt++){
+   const x=55+Math.random()*(W-wall.w-110),y=45+Math.random()*(H-wall.h-90),next={x,y,w:wall.w,h:wall.h};
+   const clearOfPoints=safePoints.every(point=>{const px=Math.max(x,Math.min(point.x,x+wall.w)),py=Math.max(y,Math.min(point.y,y+wall.h));return Math.hypot(point.x-px,point.y-py)>=point.r});
+   const clearOfWalls=placed.every(other=>x+wall.w+38<=other.x||other.x+other.w+38<=x||y+wall.h+38<=other.y||other.y+other.h+38<=y);
+   if(clearOfPoints&&clearOfWalls)candidate=next;
+  }
+  if(!candidate){const fallback=[{x:150,y:90},{x:370,y:205},{x:610,y:340}][placed.length];candidate={...fallback,w:wall.w,h:wall.h}}
+  wall.x=candidate.x;wall.y=candidate.y;placed.push(candidate);
+ }
+ s.scan=[];draw();
+}
 function draw(){
  const p=PALETTES[document.documentElement.dataset.theme==="neon"?"neon":"midnight"];
  c.clearRect(0,0,W,H);c.fillStyle=p.scene;c.fillRect(0,0,W,H);c.strokeStyle=p.grid;c.lineWidth=1;
@@ -156,7 +171,7 @@ window.addEventListener("resize",resize);
 const themeToggle=$("themeToggle");
 function applyTheme(theme,persist=true){const mode=theme==="neon"?"neon":"midnight";document.documentElement.dataset.theme=mode;const dark=mode==="midnight";themeToggle.setAttribute("aria-pressed",String(dark));themeToggle.setAttribute("aria-label",dark?"네온 포슬린 모드로 전환":"미드나잇 플럼 모드로 전환");themeToggle.title=dark?"네온 포슬린 모드로 전환":"미드나잇 플럼 모드로 전환";const meta=document.querySelector('meta[name="theme-color"]');if(meta)meta.content=mode==="neon"?"#f6f1eb":"#100d18";if(persist){try{localStorage.setItem("roboscript-theme",mode)}catch(_){}}draw()}themeToggle.addEventListener("click",()=>applyTheme(document.documentElement.dataset.theme==="neon"?"midnight":"neon"));
 let savedTheme="midnight";try{savedTheme=localStorage.getItem("roboscript-theme")||"midnight"}catch(_){}applyTheme(savedTheme,false);
-lines();metrics();resize();requestAnimationFrame(tick);
+randomizeWalls();lines();metrics();resize();requestAnimationFrame(tick);
 const boardStyle = document.createElement("style");
 boardStyle.textContent = ".leaderboard{margin:12px 0;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}.lb-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.lb-head small{display:block;color:var(--muted);font:7px var(--mono);letter-spacing:.1em}.lb-head b{display:block;margin-top:3px;font-size:10px}.lb-head button,.lb-submit{border:1px solid var(--line);border-radius:4px;background:var(--surface);color:var(--text);padding:5px 7px;font-size:8px;cursor:pointer}.lb-head button:hover,.lb-submit:hover:not(:disabled){border-color:var(--lime);color:var(--lime)}.lb-input{display:flex;align-items:center;gap:7px;margin-bottom:7px;color:var(--muted);font-size:8px}.lb-input input{min-width:0;flex:1;padding:5px 7px;border:1px solid var(--line);border-radius:4px;background:var(--code-bg);color:var(--text);font-size:9px}.lb-submit{width:100%;margin:0 0 7px;background:var(--lime);color:var(--buttontext);border-color:var(--lime);font-weight:700}.lb-submit:disabled{opacity:.45;cursor:default}.lb-note{display:block;margin:0 0 8px;color:var(--muted);font-size:7px;line-height:1.4}.lb-list,.history-list{list-style:none;margin:0;padding:0}.lb-list li,.history-list li{min-height:22px;display:flex;align-items:center;gap:7px;border-top:1px solid var(--soft);color:var(--text);font-size:8px}.lb-rank{width:17px;color:var(--muted);font:8px var(--mono)}.lb-player-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}.lb-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lb-message{overflow:hidden;color:var(--muted);font-size:7px;text-overflow:ellipsis;white-space:nowrap}.lb-score{color:var(--lime);font:9px var(--mono)}.lb-language{padding:2px 4px;border:1px solid var(--line);border-radius:3px;color:var(--muted);font:6px var(--mono);white-space:nowrap}.lb-empty{padding:6px 0;color:var(--muted)!important}.lb-history-head{margin:10px 0 4px;color:var(--muted);font:7px var(--mono);letter-spacing:.09em}.lb-time{color:var(--muted);font:7px var(--mono)}.lb-result{margin-left:auto;color:var(--lime);font-size:7px}.lb-result.fail{color:#b45a67}.lb-status{color:var(--muted);font:7px var(--mono)}";
 document.head.appendChild(boardStyle);
@@ -588,6 +603,7 @@ run = function () {
   originalRun();
 };
 $("run").onclick = run;
+$("wallReset").addEventListener("click",function(){if(s.running)stop();randomizeWalls();status("벽 위치를 다시 배치했습니다.");log("벽 세 개의 위치를 무작위로 변경했습니다.")});
 $("reset").addEventListener("click", function () {
   s.latestRun = null;
   submitButton.disabled = true;
