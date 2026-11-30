@@ -11,13 +11,13 @@ Start the API in one terminal after configuring a PostgreSQL DATABASE_URL:
 
 In another terminal, serve the static frontend:
 
-    py -m http.server 8000 --directory public
+    py -m http.server 8000
 
 Open http://localhost:8000. The frontend talks to the local API at http://localhost:3001/api.
 
 ## Deployment
 
-- Vercel serves the static frontend from public/; no frontend build step is needed.
+- Vercel serves index.html and the browser scripts as static files; no frontend build step is needed.
 - Vercel rewrites /api/* requests to the Render web service.
 - Render's render.yaml creates the Node API and PostgreSQL database in Singapore, both on the free plan.
 - Pushes to main trigger deployments after the GitHub integrations are connected.
