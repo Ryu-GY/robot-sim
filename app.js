@@ -129,6 +129,11 @@ const historyList = document.getElementById("historyList");
 const submitButton = document.getElementById("lbSubmit");
 const playerInput = document.getElementById("playerName");
 const loginButton = document.getElementById("loginButton");
+const profileButton = document.getElementById("profileButton");
+const mypageDialog = document.getElementById("mypageDialog");
+const nicknameInput = document.getElementById("nicknameInput");
+const profileMessage = document.getElementById("profileMessage");
+const mypageHistory = document.getElementById("mypageHistory");
 let currentUser = null;
 const PROVIDER_LABELS = { github: "GitHub", google: "Google", kakao: "카카오" };
 const loginDialog = document.getElementById("loginDialog");
@@ -151,9 +156,20 @@ async function initializeAuth() {
     updateProviderOptions(data.enabledProviders);
     currentUser = data.authenticated ? data.user : null;
     if (currentUser) {
+      currentUser.nickname = currentUser.login;
+      currentUser.nicknameConfigured = false;
+      try {
+        const profileResponse = await fetch(API_BASE + "/auth/profile", { credentials: "same-origin" });
+        const profile = await profileResponse.json();
+        if (profileResponse.ok) {
+          currentUser.nickname = profile.nickname || currentUser.login;
+          currentUser.nicknameConfigured = profile.configured;
+        }
+      } catch (_) {}
       loginButton.textContent = "로그아웃";
-      loginButton.title = PROVIDER_LABELS[currentUser.provider] + " · " + currentUser.login;
-      playerInput.value = currentUser.login;
+      loginButton.title = PROVIDER_LABELS[currentUser.provider] + " · " + currentUser.nickname;
+      profileButton.title = currentUser.nickname + " 마이페이지";
+      playerInput.value = currentUser.nickname;
       playerInput.readOnly = true;
     } else {
       loginButton.textContent = "로그인";
@@ -176,6 +192,7 @@ async function initializeAuth() {
     log("로그인에 실패했습니다. 다시 시도해 주세요.", "error");
   } else if (params.has("login")) {
     log("로그인했습니다. 실행 기록을 제출할 수 있습니다.", "ok");
+    if (currentUser && !currentUser.nicknameConfigured) openMypage(true);
   }
   if (params.has("auth") || params.has("login")) history.replaceState({}, "", location.pathname);
 }
@@ -187,9 +204,90 @@ loginButton.addEventListener("click", async function () {
     currentUser = null;
     loginButton.textContent = "로그인";
     loginButton.removeAttribute("title");
+    profileButton.title = "마이페이지";
     playerInput.readOnly = false;
     await refreshLeaderboard();
   } catch (_) { log("로그아웃을 완료하지 못했습니다.", "error"); }
+});
+
+async function openMypage(setup = false) {
+  if (!currentUser) { loginDialog.showModal(); return; }
+  nicknameInput.value = currentUser.nickname || currentUser.login;
+  document.getElementById("profileAccount").textContent = PROVIDER_LABELS[currentUser.provider] + " 계정 · " + currentUser.login;
+  profileMessage.textContent = setup ? "리더보드에 표시할 닉네임을 먼저 설정해 주세요." : "닉네임은 리더보드와 실행 기록에 표시됩니다.";
+  if (!mypageDialog.open) mypageDialog.showModal();
+  await Promise.all([loadProfile(), loadMypageHistory()]);
+}
+
+async function loadProfile() {
+  try {
+    const response = await fetch(API_BASE + "/auth/profile", { credentials: "same-origin" });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "프로필을 불러오지 못했습니다.");
+    nicknameInput.value = data.nickname || currentUser.login;
+    currentUser.nickname = data.nickname || currentUser.login;
+    currentUser.nicknameConfigured = data.configured;
+  } catch (error) { profileMessage.textContent = error.message; }
+}
+
+function renderMypageHistory(entries) {
+  if (!entries.length) { emptyList(mypageHistory, "아직 제출한 실행 기록이 없습니다."); return; }
+  mypageHistory.replaceChildren();
+  entries.forEach(entry => {
+    const row = document.createElement("li");
+    const stamp = document.createElement("span");
+    const result = document.createElement("span");
+    const score = document.createElement("span");
+    stamp.className = "lb-time";
+    stamp.textContent = new Date(entry.created_at).toLocaleDateString();
+    result.className = "lb-result" + (entry.success ? "" : " fail");
+    result.textContent = entry.success ? "성공" : "미션 미완료";
+    score.className = "lb-score";
+    score.textContent = Number(entry.score).toLocaleString() + "점";
+    const language = document.createElement("small");
+    language.className = "lb-language";
+    language.textContent = LANGUAGE_INFO[entry.language]?.label || "JavaScript";
+    row.append(stamp, language, result, score);
+    mypageHistory.appendChild(row);
+  });
+}
+
+async function loadMypageHistory() {
+  emptyList(mypageHistory, "불러오는 중…");
+  try {
+    const response = await fetch(API_BASE + "/runs?limit=10", { credentials: "same-origin" });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "기록을 불러오지 못했습니다.");
+    renderMypageHistory(data.entries || []);
+  } catch (error) { emptyList(mypageHistory, error.message); }
+}
+
+profileButton.addEventListener("click", () => openMypage());
+document.getElementById("closeMypage").addEventListener("click", () => mypageDialog.close());
+document.getElementById("profileForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const nickname = nicknameInput.value.trim().replace(/\s+/g, " ");
+  if (nickname.length < 2 || nickname.length > 24 || /[<>\r\n]/.test(nickname)) {
+    profileMessage.textContent = "닉네임은 2~24자로 입력해 주세요.";
+    return;
+  }
+  const save = document.getElementById("saveNickname");
+  save.disabled = true;
+  save.textContent = "저장 중…";
+  try {
+    const response = await fetch(API_BASE + "/auth/profile", { method: "PUT", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ nickname }) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "저장하지 못했습니다.");
+    currentUser.nickname = data.nickname;
+    currentUser.nicknameConfigured = true;
+    playerInput.value = data.nickname;
+    loginButton.title = PROVIDER_LABELS[currentUser.provider] + " · " + data.nickname;
+    profileButton.title = data.nickname + " 마이페이지";
+    profileMessage.textContent = "닉네임을 저장했습니다.";
+    await refreshLeaderboard();
+    await loadMypageHistory();
+  } catch (error) { profileMessage.textContent = error.message; }
+  finally { save.disabled = false; save.textContent = "저장"; }
 });
 
 document.getElementById("closeLogin").addEventListener("click", () => loginDialog.close());
@@ -275,7 +373,7 @@ async function refreshLeaderboard() {
 
 async function refreshHistory() {
   if (!currentUser) return lockLeaderboard();
-  playerInput.value = currentUser.login;
+  playerInput.value = currentUser.nickname || currentUser.login;
   try {
     const response = await fetch(API_BASE + "/runs?limit=5");
     if (!response.ok) throw new Error("API unavailable");

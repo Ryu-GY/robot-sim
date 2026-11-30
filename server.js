@@ -24,7 +24,7 @@ function send(req, res, status, payload, extraHeaders = {}) {
   const origin = allowedOrigin(req);
   const headers = {
     "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
     "Cache-Control": "no-store",
     Vary: "Origin",
@@ -205,7 +205,7 @@ async function handleAuth(req, res, url) {
 async function handler(req, res) {
   if (req.method === "OPTIONS") {
     const origin = allowedOrigin(req);
-    const headers = { "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type", Vary: "Origin" };
+    const headers = { "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS", "Access-Control-Allow-Headers": "Content-Type", Vary: "Origin" };
     if (origin) { headers["Access-Control-Allow-Origin"] = origin; headers["Access-Control-Allow-Credentials"] = "true"; }
     res.writeHead(204, headers);
     res.end();
@@ -221,6 +221,27 @@ async function handler(req, res) {
   }
 
   const user = sessionUser(req);
+  if (url.pathname === "/api/auth/profile" && ["GET", "PUT"].includes(req.method)) {
+    if (!user) {
+      send(req, res, 401, { ok: false, error: "Sign in to view or update your profile." });
+      return;
+    }
+    if (req.method === "GET") {
+      const result = await pool.query("SELECT nickname FROM user_profiles WHERE user_id = $1", [user.id]);
+      send(req, res, 200, { ok: true, nickname: result.rows[0]?.nickname || user.login, configured: Boolean(result.rows[0]), provider: user.provider });
+      return;
+    }
+    const body = await readJson(req);
+    const nickname = String(body.nickname || "").trim().replace(/\s+/g, " ");
+    if (nickname.length < 2 || nickname.length > 24 || /[<>\r\n]/.test(nickname)) {
+      send(req, res, 400, { ok: false, error: "닉네임은 2~24자이며 꺾쇠 괄호를 사용할 수 없습니다." });
+      return;
+    }
+    await pool.query("INSERT INTO user_profiles (user_id, nickname, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (user_id) DO UPDATE SET nickname = EXCLUDED.nickname, updated_at = NOW()", [user.id, nickname]);
+    await pool.query("UPDATE runs SET player_name = $2 WHERE user_id = $1", [user.id, nickname]);
+    send(req, res, 200, { ok: true, nickname, provider: user.provider });
+    return;
+  }
   if (url.pathname === "/api/runs" && ["GET", "POST"].includes(req.method)) {
     if (!user) {
       send(req, res, 401, { ok: false, error: "Sign in to save runs or view personal history." });
@@ -258,7 +279,8 @@ async function handler(req, res) {
       return;
     }
     const body = await readJson(req);
-    const player = normalizePlayer(user.login);
+    const profile = await pool.query("SELECT nickname FROM user_profiles WHERE user_id = $1", [user.id]);
+    const player = profile.rows[0]?.nickname || user.login;
     const language = normalizeLanguage(body.language);
     const success = body.success === true;
     const distance = integerInRange(body.distancePx, "distancePx", 0, 100000);
@@ -305,6 +327,7 @@ async function start() {
   );
   await pool.query("ALTER TABLE runs ADD COLUMN IF NOT EXISTS user_id TEXT, ADD COLUMN IF NOT EXISTS language VARCHAR(24) NOT NULL DEFAULT 'javascript'");
   await pool.query("CREATE INDEX IF NOT EXISTS runs_user_created_idx ON runs (user_id, created_at DESC)");
+  await pool.query("CREATE TABLE IF NOT EXISTS user_profiles (user_id TEXT PRIMARY KEY, nickname VARCHAR(24) NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
   server.listen(PORT, "0.0.0.0", function () { console.log("RoboScript API listening on port " + PORT); });
 }
 
