@@ -10,7 +10,9 @@ const PALETTES={
  midnight:{scene:"#09070e",grid:"#261c2d",boundary:"#b69ad644",sensor:"#54d8e866",trail:"#bba2d9a0",goalFill:"#dfc69e20",goal:"#dfc69e",goalCore:"#f5e4c4",wall:"#17131f",wallStroke:"#54465f",wallLabel:"#c9bfd1",robotGlow:"#a78bc82a",robot:"#a78bc8",robotEye:"#f5eff8",goalLabel:"#b3a5c7",startLabel:"#d7b28e"},
  neon:{scene:"#f1eaf5",grid:"#d5c6df",boundary:"#9b6bb866",sensor:"#216f8270",trail:"#9b6db8a0",goalFill:"#76558f1c",goal:"#76558f",goalCore:"#54d9ee",wall:"#fffdf9",wallStroke:"#b9a9c2",wallLabel:"#65526f",robotGlow:"#76558f25",robot:"#76558f",robotEye:"#fffdf9",goalLabel:"#675476",startLabel:"#9b6089"}
 };const $=id=>document.getElementById(id), cv=$("world"), c=cv.getContext("2d");
-const s={x:START.x,y:START.y,a:0,trail:[{x:START.x,y:START.y}],scan:[],distance:0,time:0,scoredTime:0,hits:0,speed:1,running:false,reached:false,motion:null,worker:null,watchdog:null,last:0};
+const s={x:START.x,y:START.y,a:0,trail:[{x:START.x,y:START.y}],scan:[],distance:0,time:0,scoredTime:0,walkTime:0,hits:0,speed:1,running:false,reached:false,motion:null,worker:null,watchdog:null,last:0};
+const robotSprites=new Image();
+robotSprites.src="./assets/robot-walk-cycle.png";
 function resize(){const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;cv.width=Math.round(r.width*d);cv.height=Math.round(r.height*d);c.setTransform(cv.width/W,0,0,cv.height/H,0,0);draw()}
 function collide(x,y){if(x<R+8||x>W-R-8||y<R+8||y>H-R-8)return true;return OB.some(o=>{const a=Math.max(o.x,Math.min(x,o.x+o.w)),b=Math.max(o.y,Math.min(y,o.y+o.h));return (x-a)**2+(y-b)**2<R**2})}
 function draw(){
@@ -22,14 +24,24 @@ function draw(){
  if(s.trail.length>1){c.beginPath();c.moveTo(s.trail[0].x,s.trail[0].y);s.trail.slice(1).forEach(q=>c.lineTo(q.x,q.y));c.strokeStyle=p.trail;c.setLineDash([4,5]);c.stroke();c.setLineDash([])}
  c.beginPath();c.arc(GOAL.x,GOAL.y,GOAL.r,0,Math.PI*2);c.fillStyle=p.goalFill;c.fill();c.strokeStyle=p.goal;c.stroke();c.beginPath();c.arc(GOAL.x,GOAL.y,5,0,Math.PI*2);c.fillStyle=p.goalCore;c.fill();
  OB.forEach((o,i)=>{c.fillStyle=p.wall;c.strokeStyle=p.wallStroke;c.lineWidth=1;c.beginPath();c.roundRect(o.x,o.y,o.w,o.h,7);c.fill();c.stroke();c.fillStyle=p.wallLabel;c.font="8px monospace";c.fillText("WALL "+String.fromCharCode(65+i),o.x+9,o.y+15)});
- c.save();c.translate(s.x,s.y);c.rotate(s.a*Math.PI/180);c.beginPath();c.arc(0,0,R+5,0,Math.PI*2);c.fillStyle=p.robotGlow;c.fill();c.fillStyle=p.robot;c.beginPath();c.roundRect(-12,-9,24,18,5);c.fill();c.fillStyle=p.robotEye;c.beginPath();c.arc(7,0,2,0,Math.PI*2);c.fill();c.restore();
+ c.save();c.translate(s.x,s.y);
+ if(robotSprites.complete&&robotSprites.naturalWidth){
+  const angle=(s.a%360+360)%360;
+  const row=angle<45||angle>=315?3:angle<135?0:angle<225?2:1;
+  const column=s.motion?Math.floor(s.walkTime*8)%4:0;
+  const cellWidth=robotSprites.naturalWidth/4,cellHeight=robotSprites.naturalHeight/4;
+  c.drawImage(robotSprites,column*cellWidth,row*cellHeight,cellWidth,cellHeight,-27,-31,54,62);
+ }else{
+  c.rotate(s.a*Math.PI/180);c.beginPath();c.arc(0,0,R+5,0,Math.PI*2);c.fillStyle=p.robotGlow;c.fill();c.fillStyle=p.robot;c.beginPath();c.roundRect(-12,-9,24,18,5);c.fill();c.fillStyle=p.robotEye;c.beginPath();c.arc(7,0,2,0,Math.PI*2);c.fill();
+ }
+ c.restore();
  c.fillStyle=p.goalLabel;c.font="8px monospace";c.textAlign="center";c.fillText(s.reached?"TARGET REACHED":"GOAL",GOAL.x,GOAL.y+42);c.fillStyle=p.startLabel;c.textAlign="left";c.fillText("START",START.x,START.y+31)
 }function log(text,type=""){const out=$("output"),row=document.createElement("div"),t=document.createElement("time"),v=document.createElement("span"),d=new Date();row.className="log "+type;t.textContent=String(d.getMinutes()).padStart(2,"0")+":"+String(d.getSeconds()).padStart(2,"0");v.textContent=text;if(out.querySelector(".muted"))out.innerHTML="";row.append(t,v);out.append(row);out.scrollTop=out.scrollHeight}
 function status(text,type=""){const el=$("status");el.className="state "+type;el.innerHTML="<i></i>"+text;$("editorStatus").textContent=type==="running"?"RUNNING":type==="error"?"ERROR":"READY"}
 function metrics(){ $("distance").innerHTML=Math.round(s.distance)+' <small>px</small>';const m=Math.floor(s.time/60),sec=Math.floor(s.time%60),t=Math.floor(s.time%1*10);$("time").textContent=String(m).padStart(2,"0")+":"+String(sec).padStart(2,"0")+"."+t;$("collisions").innerHTML=s.hits+' <small>회</small>';$("progress").classList.toggle("done",s.reached)}
 function lines(){const n=Math.max(1,$("code").value.split("\n").length);$("nums").innerHTML=Array.from({length:n},(_,i)=>"<span>"+(i+1)+"</span>").join("")}
 function buttons(){$("run").disabled=s.running;$("stop").disabled=!s.running}
-function finishMotion(value){const m=s.motion;s.motion=null;if(m)m.done(value||{ok:true})}
+function finishMotion(value){const m=s.motion;s.motion=null;s.walkTime=0;if(m)m.done(value||{ok:true})}
 function scan(){const rays=[-72,-36,0,36,72].map(a=>{const q=(s.a+a)*Math.PI/180;let d=0;for(;d<250;d+=2)if(collide(s.x+Math.cos(q)*d,s.y+Math.sin(q)*d))break;return{a,d:Math.max(0,d-2)}});s.scan=rays;draw();const values=rays.map(q=>q.d);log("센서 스캔 · "+values.join(" / ")+" px");return values}
 function command(msg){const reply=(result,error)=>s.worker&&s.worker.postMessage({type:"result",id:msg.id,result,error});const v=Number((msg.args||[])[0]);
  if(msg.name==="scan"){reply(scan());return}
@@ -44,8 +56,8 @@ function finish(kind,error){clearTimeout(s.watchdog);if(s.worker)s.worker.termin
 function stop(){clearTimeout(s.watchdog);if(s.worker)s.worker.terminate();s.worker=null;s.motion=null;s.running=false;status("중지됨");buttons();log("실행을 중지했습니다.","error")}
 function getBlockCommands(){return Array.from($("blocksWorkspace").querySelectorAll(".block-piece")).map(block=>{const name=block.dataset.name;const input=block.querySelector("input");const direction=block.querySelector("[data-direction]");let value=name==="scan"?undefined:name==="log"?input.value:Number(input.value);if(direction)value*=Number(direction.value);if(name==="wait")value*=1000;return{name:name,value:value}})}
 function run(){if(s.running)return;const language=$("language").value;const source=$("code").value.trim();const blocks=language==="blocks"?getBlockCommands():undefined;if(language!=="blocks"&&!source){log("실행할 코드를 입력해 주세요.","error");return}s.language=language;s.running=true;status("실행 중","running");buttons();log(LANGUAGE_INFO[language].label+" 코드 실행을 시작합니다.");try{s.worker=new Worker("./control-worker.js");s.worker.onmessage=onMessage;s.worker.onerror=e=>finish("error",e.message);s.worker.postMessage({type:"run",language:language,code:source,blocks:blocks});s.watchdog=setTimeout(()=>{if(s.running){stop();log("60초 제한으로 자동 중지했습니다.","error")}},60000)}catch(e){finish("error",e.message)}}
-function reset(){if(s.running)stop();Object.assign(s,{x:START.x,y:START.y,a:0,trail:[{x:START.x,y:START.y}],scan:[],distance:0,time:0,scoredTime:0,hits:0,reached:false,motion:null});status("대기 중");metrics();draw();log("시뮬레이터를 초기화했습니다.")}
-function tick(t){if(!s.last)s.last=t;const dt=Math.min((t-s.last)/1000,.05);s.last=t;if(s.running){s.time+=dt;s.scoredTime+=dt*(s.motion?s.speed:1);const m=s.motion;if(m){if(m.kind==="move"){const d=Math.min(m.left,125*s.speed*dt),a=s.a*Math.PI/180,x=s.x+Math.cos(a)*d*m.dir,y=s.y+Math.sin(a)*d*m.dir;if(collide(x,y)){s.hits++;metrics();log("충돌 감지 · 이동 중단","error");finishMotion({error:"Collision detected."})}else{s.x=x;s.y=y;s.distance+=d;m.left-=d;const p=s.trail[s.trail.length-1];if(Math.hypot(p.x-x,p.y-y)>4)s.trail.push({x:x,y:y});if(m.left<=.01)finishMotion({ok:true})}}else{const d=Math.min(m.left,110*s.speed*dt);s.a=(s.a+d*m.dir+360)%360;m.left-=d;if(m.left<=.01)finishMotion({ok:true})}}
+function reset(){if(s.running)stop();Object.assign(s,{x:START.x,y:START.y,a:0,trail:[{x:START.x,y:START.y}],scan:[],distance:0,time:0,scoredTime:0,walkTime:0,hits:0,reached:false,motion:null});status("대기 중");metrics();draw();log("시뮬레이터를 초기화했습니다.")}
+function tick(t){if(!s.last)s.last=t;const dt=Math.min((t-s.last)/1000,.05);s.last=t;if(s.running){s.time+=dt;s.scoredTime+=dt*(s.motion?s.speed:1);if(s.motion)s.walkTime+=dt*s.speed;const m=s.motion;if(m){if(m.kind==="move"){const d=Math.min(m.left,125*s.speed*dt),a=s.a*Math.PI/180,x=s.x+Math.cos(a)*d*m.dir,y=s.y+Math.sin(a)*d*m.dir;if(collide(x,y)){s.hits++;metrics();log("충돌 감지 · 이동 중단","error");finishMotion({error:"Collision detected."})}else{s.x=x;s.y=y;s.distance+=d;m.left-=d;const p=s.trail[s.trail.length-1];if(Math.hypot(p.x-x,p.y-y)>4)s.trail.push({x:x,y:y});if(m.left<=.01)finishMotion({ok:true})}}else{const d=Math.min(m.left,110*s.speed*dt);s.a=(s.a+d*m.dir+360)%360;m.left-=d;if(m.left<=.01)finishMotion({ok:true})}}
  if(!s.reached&&Math.hypot(s.x-GOAL.x,s.y-GOAL.y)<GOAL.r+R){s.reached=true;log("목표 지점에 도착했습니다.","ok")}metrics()}draw();requestAnimationFrame(tick)}
 $("code").addEventListener("input",lines);$("code").addEventListener("scroll",()=>$("nums").scrollTop=$("code").scrollTop);$("code").addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();run()}if(e.key==="Tab"){e.preventDefault();const a=e.target.selectionStart,b=e.target.selectionEnd;e.target.setRangeText("  ",a,b,"end");lines()}});
 const codeDrafts={...EXAMPLES};
