@@ -11,6 +11,8 @@ const PALETTES={
  neon:{scene:"#f1eaf5",grid:"#d5c6df",boundary:"#9b6bb866",sensor:"#216f8270",trail:"#9b6db8a0",goalFill:"#76558f1c",goal:"#76558f",goalCore:"#54d9ee",wall:"#fffdf9",wallStroke:"#b9a9c2",wallLabel:"#65526f",robotGlow:"#76558f25",robot:"#76558f",robotEye:"#fffdf9",goalLabel:"#675476",startLabel:"#9b6089"}
 };const $=id=>document.getElementById(id), cv=$("world"), c=cv.getContext("2d");
 const s={x:START.x,y:START.y,a:0,trail:[{x:START.x,y:START.y}],scan:[],distance:0,time:0,scoredTime:0,walkTime:0,hits:0,speed:1,running:false,reached:false,motion:null,worker:null,watchdog:null,last:0};
+const robotConcept=new Image();
+robotConcept.src="./assets/tin-can-robot-concept.png";
 const robotSprites=new Image();
 robotSprites.src="./assets/robot-walk-cycle.png";
 function resize(){const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;cv.width=Math.round(r.width*d);cv.height=Math.round(r.height*d);c.setTransform(cv.width/W,0,0,cv.height/H,0,0);draw()}
@@ -25,7 +27,10 @@ function draw(){
  c.beginPath();c.arc(GOAL.x,GOAL.y,GOAL.r,0,Math.PI*2);c.fillStyle=p.goalFill;c.fill();c.strokeStyle=p.goal;c.stroke();c.beginPath();c.arc(GOAL.x,GOAL.y,5,0,Math.PI*2);c.fillStyle=p.goalCore;c.fill();
  OB.forEach((o,i)=>{c.fillStyle=p.wall;c.strokeStyle=p.wallStroke;c.lineWidth=1;c.beginPath();c.roundRect(o.x,o.y,o.w,o.h,7);c.fill();c.stroke();c.fillStyle=p.wallLabel;c.font="8px monospace";c.fillText("WALL "+String.fromCharCode(65+i),o.x+9,o.y+15)});
  c.save();c.translate(s.x,s.y);
- if(robotSprites.complete&&robotSprites.naturalWidth){
+ if(!s.motion&&robotConcept.complete&&robotConcept.naturalWidth){
+  c.rotate((s.a-90)*Math.PI/180);
+  c.drawImage(robotConcept,-18,-28,36,56);
+ }else if(robotSprites.complete&&robotSprites.naturalWidth){
   const angle=(s.a%360+360)%360;
   const row=angle<45||angle>=315?3:angle<135?0:angle<225?2:1;
   const column=s.motion?Math.floor(s.walkTime*8)%4:0;

@@ -35,6 +35,14 @@ The Render free web service can spin down when idle. The free Postgres database 
 
 The simulator draws a small walking tin-can robot from a transparent sprite atlas. Its four rows show front, back, left, and right views; each row has four alternating walk-cycle frames. The canvas selects the nearest heading and advances the walk animation while the robot moves or turns.
 
+### Character concept
+
+![Compact metallic tin-can robot concept](assets/tin-can-robot-concept.png)
+
+### Four-direction walk cycle
+
+![Tin-can robot four-direction, four-frame walk-cycle sprite sheet](assets/robot-walk-cycle.png)
+
 ## Leaderboard score
 
 Only successful runs can appear on the leaderboard. The score is `max(0, round(10,000 - distance_px × 1.2 - scored_time_seconds × 10 - collisions × 1,500))`. While the robot is moving or turning, `scored_time` accumulates elapsed time multiplied by the current simulation speed. This normalizes the playback-speed control: the same route at 0.5× or 2× receives the same time component. Wait and other non-motion time remains unscaled.
