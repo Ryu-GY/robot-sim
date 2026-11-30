@@ -31,6 +31,10 @@ The Render free web service can spin down when idle. The free Postgres database 
 - ROS 2 is selected by default. This is a browser-side ROS-style adapter for the simulator's robot API; it does not start a native ROS 2 / `rclpy` runtime.
 - Python mode executes robot commands through the simulator API. In block mode, drag command blocks from the themed palette into the workspace; drop them between blocks to build or reorder a command stack.
 
+## Leaderboard score
+
+Only successful runs can appear on the leaderboard. The score is `max(0, round(10,000 - distance_px × 1.2 - scored_time_seconds × 10 - collisions × 1,500))`. While the robot is moving or turning, `scored_time` accumulates elapsed time multiplied by the current simulation speed. This normalizes the playback-speed control: the same route at 0.5× or 2× receives the same time component. Wait and other non-motion time remains unscaled.
+
 ## Theme color palettes
 
 The simulator uses one shared layout with two theme palettes. The theme switch changes semantic CSS variables, so the canvas, editor, blocks, dialogs, and controls stay consistent.
