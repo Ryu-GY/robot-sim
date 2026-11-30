@@ -49,7 +49,7 @@ function rateLimited(req) {
 
 function normalizeLanguage(value) {
   const language = String(value || "").trim().toLowerCase();
-  if (!["javascript", "python", "java", "ros2", "blocks"].includes(language)) throw new RangeError("Unsupported language.");
+  if (!["python", "ros2", "blocks"].includes(language)) throw new RangeError("Unsupported language.");
   return language;
 }
 

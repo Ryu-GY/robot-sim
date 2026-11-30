@@ -1,12 +1,11 @@
 const W=900,H=540,R=15,START={x:80,y:440},GOAL={x:790,y:90,r:27};
 const OB=[{x:275,y:300,w:135,h:115},{x:450,y:180,w:110,h:132},{x:610,y:325,w:140,h:100}];
 const EXAMPLES={
- javascript:'await robot.forward(130);\nawait robot.turn(-90);\nawait robot.forward(335);\nawait robot.turn(90);\nawait robot.forward(580);\n\nrobot.log("미션 경로 실행 완료");',
  python:'robot.forward(130)\nrobot.turn(-90)\nrobot.forward(335)\nrobot.turn(90)\nrobot.forward(580)\nprint("미션 경로 실행 완료")',
- java:'robot.forward(130);\nrobot.turn(-90);\nrobot.forward(335);\nrobot.turn(90);\nrobot.forward(580);\nSystem.out.println("미션 경로 실행 완료");',
- ros2:'await robot.forward(130)\nawait robot.turn(-90)\nawait robot.forward(335)\nawait robot.turn(90)\nawait robot.forward(580)\nrobot.log("ROS 2 어댑터 경로 실행 완료")'
+ ros2:'await robot.forward(130)\nawait robot.turn(-90)\nawait robot.forward(335)\nawait robot.turn(90)\nawait robot.forward(580)\nrobot.log("미션 경로 실행 완료")'
 };
-const LANGUAGE_INFO={javascript:{file:"mission.js",label:"JavaScript",hint:"JavaScript 로봇 API"},python:{file:"mission.py",label:"Python",hint:"Python 로봇 API 교육용 subset"},java:{file:"Mission.java",label:"Java",hint:"Java 로봇 API 교육용 subset"},ros2:{file:"robot_node.py",label:"ROS 2",hint:"ROS 2 스타일 웹 어댑터 · rclpy 런타임 아님"},blocks:{file:"mission.blocks",label:"블록 코딩",hint:"블록을 연결해 로봇 경로를 구성하세요"}};
+const LANGUAGE_INFO={python:{file:"mission.py",label:"Python"},ros2:{file:"robot_node.py",label:"ROS 2"},blocks:{file:"mission.blocks",label:"블록 코딩"}};
+const LANGUAGE_LABELS={...Object.fromEntries(Object.entries(LANGUAGE_INFO).map(([key,value])=>[key,value.label])),java:"Java",javascript:"JavaScript"};
 const PALETTES={
  midnight:{scene:"#09070e",grid:"#261c2d",boundary:"#b69ad644",sensor:"#54d8e866",trail:"#bba2d9a0",goalFill:"#dfc69e20",goal:"#dfc69e",goalCore:"#f5e4c4",wall:"#17131f",wallStroke:"#54465f",wallLabel:"#c9bfd1",robotGlow:"#a78bc82a",robot:"#a78bc8",robotEye:"#f5eff8",goalLabel:"#b3a5c7",startLabel:"#d7b28e"},
  neon:{scene:"#f1eaf5",grid:"#d5c6df",boundary:"#9b6bb866",sensor:"#216f8270",trail:"#9b6db8a0",goalFill:"#76558f1c",goal:"#76558f",goalCore:"#54d9ee",wall:"#fffdf9",wallStroke:"#b9a9c2",wallLabel:"#65526f",robotGlow:"#76558f25",robot:"#76558f",robotEye:"#fffdf9",goalLabel:"#675476",startLabel:"#9b6089"}
@@ -102,7 +101,7 @@ blocksWorkspace.addEventListener("dragover",event=>{event.preventDefault();clear
 blocksWorkspace.addEventListener("dragleave",event=>{if(!blocksWorkspace.contains(event.relatedTarget)){clearDropMarkers();const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint)hint.classList.remove("drag-over")}});
 blocksWorkspace.addEventListener("drop",event=>{event.preventDefault();const location=dropTarget(event);const name=event.dataTransfer.getData("text/plain");if(draggedBlock){if(location.target){if(location.before)blocksWorkspace.insertBefore(draggedBlock,location.target);else blocksWorkspace.insertBefore(draggedBlock,location.target.nextElementSibling)}else blocksWorkspace.insertBefore(draggedBlock,location.before||null)}else if(name.startsWith("new:")){addBlock(name.slice(4),undefined,location.before)}clearDropMarkers();const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint)hint.classList.remove("drag-over");updateBlockHint()});
 function loadExample(){const language=languageSelect.value;if(language==="blocks"){blocksWorkspace.querySelectorAll(".block-piece").forEach(block=>block.remove());blocksInitialized=true;[[ "forward",130 ],[ "turn",-90 ],[ "forward",335 ],[ "turn",90 ],[ "forward",580 ]].forEach(([name,value])=>addBlock(name,value));return}codeEditor.value=EXAMPLES[language]||EXAMPLES.ros2;codeDrafts[language]=codeEditor.value;lines()}
-function updateEditorLanguage(){if(s.language&&s.language!=="blocks")codeDrafts[s.language]=codeEditor.value;const next=languageSelect.value;s.language=next;const info=LANGUAGE_INFO[next];$("filename").textContent=info.file;$("editorStatus").textContent="READY";document.querySelector(".editor .sub").textContent=info.hint;const isBlocks=next==="blocks";blocksPanel.hidden=!isBlocks;editRow.hidden=isBlocks;if(!isBlocks){codeEditor.value=codeDrafts[next]||EXAMPLES[next]||EXAMPLES.ros2;lines()}else if(!blocksInitialized)loadExample();const prefixes={javascript:"await ",python:"",java:"",ros2:"await "};const suffixes={javascript:"",python:"",java:";",ros2:""};const methods=["forward(px)","turn(deg)","scan()","wait(ms)","setSpeed(x)"];document.querySelectorAll(".apirow code").forEach((code,index)=>{code.textContent=isBlocks?["이동 블록 · 거리(px)","회전 블록 · 각도(deg)","센서 블록","대기 블록 · 시간(ms)","속도 블록 · 배율(x)"][index]:(prefixes[next]||"")+"robot."+methods[index]+(suffixes[next]||"")});document.querySelector(".tip").innerHTML="<b>TIP</b>"+(next==="blocks"?"블록을 위에서 아래 순서대로 실행합니다.":next==="javascript"||next==="ros2"?"동작 명령에 await를 붙여 순서대로 실행합니다.":next==="java"?"각 로봇 명령 끝에 세미콜론(;)을 붙여 주세요.":"한 줄에 로봇 명령 하나를 입력하면 순서대로 실행합니다." )}
+function updateEditorLanguage(){if(s.language&&s.language!=="blocks")codeDrafts[s.language]=codeEditor.value;const next=languageSelect.value;s.language=next;const info=LANGUAGE_INFO[next];$("filename").textContent=info.file;$("editorStatus").textContent="READY";document.querySelector(".editor .sub").textContent="로봇 동작을 코드로 작성하세요";const isBlocks=next==="blocks";blocksPanel.hidden=!isBlocks;editRow.hidden=isBlocks;if(!isBlocks){codeEditor.value=codeDrafts[next]||EXAMPLES[next]||EXAMPLES.ros2;lines()}else if(!blocksInitialized)loadExample();const prefixes={python:"",ros2:"await "};const methods=["forward(px)","turn(deg)","scan()","wait(ms)","setSpeed(x)"];document.querySelectorAll(".apirow code").forEach((code,index)=>{code.textContent=isBlocks?["이동 블록 · 거리(px)","회전 블록 · 각도(deg)","센서 블록","대기 블록 · 시간(ms)","속도 블록 · 배율(x)"][index]:(prefixes[next]||"")+"robot."+methods[index]});document.querySelector(".tip").innerHTML="<b>TIP</b>"+(next==="blocks"?"블록을 위에서 아래 순서대로 실행합니다.":next==="ros2"?"명령을 await로 차례대로 실행합니다.":"한 줄에 로봇 명령 하나를 입력해 실행합니다.")}
 languageSelect.addEventListener("change",updateEditorLanguage);
 $("clearBlocks").addEventListener("click",()=>{blocksWorkspace.querySelectorAll(".block-piece").forEach(block=>block.remove());updateBlockHint()});
 $("run").onclick=run;$("stop").onclick=stop;$("reset").onclick=reset;$("example").onclick=()=>{loadExample();log("예제 코드를 불러왔습니다.")};$("clear").onclick=()=>{$("output").innerHTML='<div class="log muted"><time>--:--</time><span>로그를 지웠습니다.</span></div>'};
@@ -263,7 +262,7 @@ function renderMypageHistory(entries) {
     score.textContent = Number(entry.score).toLocaleString() + "점";
     const language = document.createElement("small");
     language.className = "lb-language";
-    language.textContent = LANGUAGE_INFO[entry.language]?.label || "JavaScript";
+    language.textContent = LANGUAGE_LABELS[entry.language] || entry.language || "—";
     row.append(stamp, language, result, score);
     mypageHistory.appendChild(row);
   });
@@ -337,7 +336,7 @@ function renderLeaderboard(entries) {
     score.textContent = Number(entry.score).toLocaleString() + "점";
     const language = document.createElement("small");
     language.className = "lb-language";
-    language.textContent = LANGUAGE_INFO[entry.language] ? LANGUAGE_INFO[entry.language].label : "JavaScript";
+    language.textContent = LANGUAGE_LABELS[entry.language] || entry.language || "—";
     const playerInfo = document.createElement("span");
     playerInfo.className = "lb-player-info";
     playerInfo.appendChild(name);
@@ -369,7 +368,7 @@ function renderHistory(entries) {
     score.textContent = Number(entry.score).toLocaleString() + "점";
     const language = document.createElement("small");
     language.className = "lb-language";
-    language.textContent = LANGUAGE_INFO[entry.language] ? LANGUAGE_INFO[entry.language].label : "JavaScript";
+    language.textContent = LANGUAGE_LABELS[entry.language] || entry.language || "—";
     row.append(stamp, language, result, score);
     historyList.appendChild(row);
   });

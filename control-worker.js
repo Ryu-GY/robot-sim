@@ -1,7 +1,6 @@
 let waiters = new Map();
 let next = 1;
 let active = false;
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 function ask(name, args) {
   if (!active) return Promise.reject(Error("Execution stopped"));
@@ -36,32 +35,11 @@ function literal(source, lineNumber) {
 function parseRobotCode(language, source) {
   const lines = source.split(/\r?\n/);
   const operations = [];
-  let inBlockComment = false;
   lines.forEach((raw, index) => {
-    let line = raw.trim();
+    let line = raw.trim().replace(/#.*$/, "").trim();
     const lineNumber = index + 1;
-    if (inBlockComment) {
-      const end = line.indexOf("*/");
-      if (end < 0) return;
-      line = line.slice(end + 2).trim();
-      inBlockComment = false;
-    }
-    if (language === "java") {
-      if (line.startsWith("/*")) {
-        const end = line.indexOf("*/", 2);
-        if (end < 0) { inBlockComment = true; return; }
-        line = line.slice(end + 2).trim();
-      }
-      line = line.replace(/\/\/.*$/, "").trim();
-    } else {
-      line = line.replace(/#.*$/, "").trim();
-    }
     if (!line) return;
-    if (language === "java" && /^(package\s+[^;]+;|import\s+[^;]+;|public\s+class\s+\w+\s*\{|class\s+\w+\s*\{|public\s+static\s+void\s+main\s*\([^)]*\)\s*\{|\{\s*|}\s*;?)$/.test(line)) return;
-
-    const printMatch = language === "java"
-      ? line.match(/^System\.out\.println\s*\((.*)\)\s*;?$/)
-      : line.match(/^print\s*\((.*)\)\s*;?$/);
+    const printMatch = line.match(/^print\s*\((.*)\)\s*;?$/);
     if (printMatch) {
       operations.push({ name: "log", args: [literal(printMatch[1], lineNumber)] });
       return;
@@ -69,9 +47,7 @@ function parseRobotCode(language, source) {
 
     const call = line.match(/^(?:await\s+)?(?:robot|node\.robot)\.(forward|turn|setSpeed|set_speed|wait|scan|log)\s*\((.*)\)\s*;?$/);
     if (!call) {
-      throw Error(language === "ros2"
-        ? lineNumber + "행: ROS 2 교육용 모드에서는 await robot.forward(px), await robot.turn(deg) 형식의 로봇 API 호출을 지원합니다."
-        : lineNumber + "행: 로봇 API 호출만 실행할 수 있습니다. 변수·반복문·함수는 아직 지원하지 않습니다.");
+      throw Error(lineNumber + "행: robot 명령이나 print() 형식으로 입력해 주세요.");
     }
     const method = call[1] === "set_speed" ? "setSpeed" : call[1];
     const rawArg = call[2].trim();
@@ -141,14 +117,8 @@ onmessage = event => {
     log: (...args) => logArgs(args)
   };
   try {
-    let execution;
-    if (message.language === "javascript") {
-      const safeConsole = { log: (...args) => logArgs(args), info: (...args) => logArgs(args), warn: (...args) => logArgs(args), error: (...args) => logArgs(args) };
-      execution = new AsyncFunction("robot", "console", message.code)(robot, safeConsole);
-    } else {
-      const operations = message.language === "blocks" ? parseBlocks(message.blocks) : parseRobotCode(message.language, message.code);
-      execution = executeOperations(operations, robot);
-    }
+    const operations = message.language === "blocks" ? parseBlocks(message.blocks) : parseRobotCode(message.language, message.code);
+    const execution = executeOperations(operations, robot);
     Promise.resolve(execution).then(() => {
       active = false;
       postMessage({ type: "done" });

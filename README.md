@@ -29,8 +29,7 @@ The Render free web service can spin down when idle. The free Postgres database 
 ## Robot control languages
 
 - ROS 2 is selected by default. This is a browser-side ROS-style adapter for the simulator's robot API; it does not start a native ROS 2 / `rclpy` runtime.
-- Python and Java modes execute the supported robot API statements only (`robot.forward`, `robot.turn`, `robot.setSpeed`, `robot.wait`, `robot.scan`, and logging). Variables, loops, functions, and general Python or Java programs are not executed.
-- JavaScript keeps the original async robot API. In block mode, drag command blocks from the themed palette into the workspace; drop them between blocks to build or reorder a command stack.
+- Python mode executes robot commands through the simulator API. In block mode, drag command blocks from the themed palette into the workspace; drop them between blocks to build or reorder a command stack.
 
 ## Theme color palettes
 
