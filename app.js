@@ -45,9 +45,8 @@ $("code").addEventListener("input",lines);$("code").addEventListener("scroll",()
 $("run").onclick=run;$("stop").onclick=stop;$("reset").onclick=reset;$("example").onclick=()=>{$("code").value=EXAMPLE;lines();log("예제 코드를 불러왔습니다.")};$("clear").onclick=()=>{$("output").innerHTML='<div class="log muted"><time>--:--</time><span>로그를 지웠습니다.</span></div>'};
 $("speed").oninput=e=>{s.speed=Number(e.target.value);$("speedLabel").textContent=s.speed.toFixed(1)+"x"};
 window.addEventListener("resize",resize);
-const themeToggle=$("themeToggle"),themeLabel=$("themeLabel");
-function applyTheme(theme,persist=true){const mode=theme==="neon"?"neon":"midnight";document.documentElement.dataset.theme=mode;themeToggle.setAttribute("aria-pressed",String(mode==="neon"));themeToggle.setAttribute("aria-label",mode==="neon"?"미드나잇 플럼 모드로 전환":"네온 포슬린 모드로 전환");themeLabel.textContent=mode==="neon"?"NEON ON":"NEON MODE";const meta=document.querySelector('meta[name="theme-color"]');if(meta)meta.content=mode==="neon"?"#f6f1eb":"#100d18";if(persist){try{localStorage.setItem("roboscript-theme",mode)}catch(_){}}draw()}
-themeToggle.addEventListener("click",()=>applyTheme(document.documentElement.dataset.theme==="neon"?"midnight":"neon"));
+const themeToggle=$("themeToggle");
+function applyTheme(theme,persist=true){const mode=theme==="neon"?"neon":"midnight";document.documentElement.dataset.theme=mode;const dark=mode==="midnight";themeToggle.setAttribute("aria-pressed",String(dark));themeToggle.setAttribute("aria-label",dark?"네온 포슬린 모드로 전환":"미드나잇 플럼 모드로 전환");themeToggle.title=dark?"네온 포슬린 모드로 전환":"미드나잇 플럼 모드로 전환";const meta=document.querySelector('meta[name="theme-color"]');if(meta)meta.content=mode==="neon"?"#f6f1eb":"#100d18";if(persist){try{localStorage.setItem("roboscript-theme",mode)}catch(_){}}draw()}themeToggle.addEventListener("click",()=>applyTheme(document.documentElement.dataset.theme==="neon"?"midnight":"neon"));
 let savedTheme="midnight";try{savedTheme=localStorage.getItem("roboscript-theme")||"midnight"}catch(_){}applyTheme(savedTheme,false);
 lines();metrics();resize();requestAnimationFrame(tick);
 const boardStyle = document.createElement("style");
