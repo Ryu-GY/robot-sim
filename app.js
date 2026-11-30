@@ -130,7 +130,8 @@ const submitButton = document.getElementById("lbSubmit");
 const playerInput = document.getElementById("playerName");
 const loginButton = document.getElementById("loginButton");
 const profileButton = document.getElementById("profileButton");
-const mypageDialog = document.getElementById("mypageDialog");
+const mypagePage = document.getElementById("mypagePage");
+const simulatorPage = document.getElementById("simulatorPage");
 const nicknameInput = document.getElementById("nicknameInput");
 const profileMessage = document.getElementById("profileMessage");
 const mypageHistory = document.getElementById("mypageHistory");
@@ -193,8 +194,12 @@ async function initializeAuth() {
   } else if (params.has("login")) {
     log("로그인했습니다. 실행 기록을 제출할 수 있습니다.", "ok");
     if (currentUser && !currentUser.nicknameConfigured) openMypage(true);
+  } else if (location.hash === "#mypage" && currentUser) {
+    openMypage(false, false);
+  } else if (location.hash === "#mypage") {
+    routeFromLocation();
   }
-  if (params.has("auth") || params.has("login")) history.replaceState({}, "", location.pathname);
+  if (params.has("auth") || params.has("login")) history.replaceState(history.state, "", location.pathname + location.hash);
 }
 
 loginButton.addEventListener("click", async function () {
@@ -206,18 +211,33 @@ loginButton.addEventListener("click", async function () {
     loginButton.removeAttribute("title");
     profileButton.title = "마이페이지";
     playerInput.readOnly = false;
+    history.replaceState({ page: "home" }, "", location.pathname + location.search);
+    routeFromLocation();
     await refreshLeaderboard();
   } catch (_) { log("로그아웃을 완료하지 못했습니다.", "error"); }
 });
 
-async function openMypage(setup = false) {
+async function openMypage(setup = false, navigate = true) {
   if (!currentUser) { loginDialog.showModal(); return; }
+  if (navigate && location.hash !== "#mypage") history.pushState({ page: "mypage", fromPage: true }, "", location.pathname + location.search + "#mypage");
+  simulatorPage.hidden = true;
+  mypagePage.hidden = false;
   nicknameInput.value = currentUser.nickname || currentUser.login;
   document.getElementById("profileAccount").textContent = PROVIDER_LABELS[currentUser.provider] + " 계정 · " + currentUser.login;
   profileMessage.textContent = setup ? "리더보드에 표시할 닉네임을 먼저 설정해 주세요." : "닉네임은 리더보드와 실행 기록에 표시됩니다.";
-  if (!mypageDialog.open) mypageDialog.showModal();
   await Promise.all([loadProfile(), loadMypageHistory()]);
 }
+
+function routeFromLocation() {
+  if (location.hash === "#mypage") {
+    if (currentUser) openMypage(false, false);
+    else { history.replaceState({ page: "home" }, "", location.pathname + location.search); simulatorPage.hidden = false; mypagePage.hidden = true; loginDialog.showModal(); }
+  } else {
+    simulatorPage.hidden = false;
+    mypagePage.hidden = true;
+  }
+}
+window.addEventListener("popstate", routeFromLocation);
 
 async function loadProfile() {
   try {
@@ -263,7 +283,10 @@ async function loadMypageHistory() {
 }
 
 profileButton.addEventListener("click", () => openMypage());
-document.getElementById("closeMypage").addEventListener("click", () => mypageDialog.close());
+document.getElementById("backToSimulator").addEventListener("click", () => {
+  if (history.state?.page === "mypage" && history.state.fromPage) history.back();
+  else { history.replaceState({ page: "home" }, "", location.pathname + location.search); routeFromLocation(); }
+});
 document.getElementById("profileForm").addEventListener("submit", async event => {
   event.preventDefault();
   const nickname = nicknameInput.value.trim().replace(/\s+/g, " ");
