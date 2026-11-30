@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://robot-sim-api-ryu-gy.onrender.com/api/:path*"
+    }
+  ]
+}

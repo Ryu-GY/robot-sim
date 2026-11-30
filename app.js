@@ -41,3 +41,151 @@ function tick(t){if(!s.last)s.last=t;const dt=Math.min((t-s.last)/1000,.05);s.la
 $("code").addEventListener("input",lines);$("code").addEventListener("scroll",()=>$("nums").scrollTop=$("code").scrollTop);$("code").addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();run()}if(e.key==="Tab"){e.preventDefault();const a=e.target.selectionStart,b=e.target.selectionEnd;e.target.setRangeText("  ",a,b,"end");lines()}});
 $("run").onclick=run;$("stop").onclick=stop;$("reset").onclick=reset;$("example").onclick=()=>{$("code").value=EXAMPLE;lines();log("예제 코드를 불러왔습니다.")};$("clear").onclick=()=>{$("output").innerHTML='<div class="log muted"><time>--:--</time><span>로그를 지웠습니다.</span></div>'};
 $("speed").oninput=e=>{s.speed=Number(e.target.value);$("speedLabel").textContent=s.speed.toFixed(1)+"x"};window.addEventListener("resize",resize);lines();metrics();resize();requestAnimationFrame(tick);
+const boardStyle = document.createElement("style");
+boardStyle.textContent = ".leaderboard{margin:12px 0 12px;padding:10px;border:1px solid #2b3731;border-radius:6px;background:#131b17}.lb-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.lb-head small{display:block;color:#839087;font:7px var(--mono);letter-spacing:.1em}.lb-head b{display:block;margin-top:3px;font-size:10px}.lb-head button,.lb-submit{border:1px solid #3b4b3b;border-radius:4px;background:#202b23;color:#c4d4c2;padding:5px 7px;font-size:8px;cursor:pointer}.lb-head button:hover,.lb-submit:hover:not(:disabled){border-color:#8da65b;color:#d5ff91}.lb-input{display:flex;align-items:center;gap:7px;margin-bottom:7px;color:#819087;font-size:8px}.lb-input input{min-width:0;width:100px;padding:5px 6px;border:1px solid #344139;border-radius:4px;background:#101714;color:#e1e9df;font-size:9px}.lb-submit{width:100%;margin:0 0 7px;background:#b8ef68;color:#182016;border-color:#b8ef68;font-weight:700}.lb-submit:disabled{opacity:.45;cursor:default}.lb-note{display:block;margin:0 0 8px;color:#68776c;font-size:7px;line-height:1.4}.lb-list,.history-list{list-style:none;margin:0;padding:0}.lb-list li,.history-list li{min-height:22px;display:flex;align-items:center;gap:7px;border-top:1px solid #232d28;color:#aebbb1;font-size:8px}.lb-rank{width:17px;color:#829087;font:8px var(--mono)}.lb-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.lb-score{color:#b8ef68;font:9px var(--mono)}.lb-empty{padding:6px 0;color:#728077!important}.lb-history-head{margin:10px 0 4px;color:#819087;font:7px var(--mono);letter-spacing:.09em}.lb-time{color:#6e7b72;font:7px var(--mono)}.lb-result{margin-left:auto;color:#a9d889;font-size:7px}.lb-result.fail{color:#d48a79}.lb-status{color:#77877c;font:7px var(--mono)}";
+document.head.appendChild(boardStyle);
+
+const board = document.createElement("section");
+board.className = "leaderboard";
+board.innerHTML = '<div class="lb-head"><div><small>PLAYER RECORDS</small><b>리더보드</b></div><span id="lbStatus" class="lb-status">연결 확인 중</span><button id="lbRefresh" type="button">새로고침</button></div><label class="lb-input">별명 <input id="playerName" maxlength="24" value="Pilot" autocomplete="nickname"></label><button id="lbSubmit" class="lb-submit" type="button" disabled>실행 기록 제출</button><small class="lb-note">제출하면 별명과 주행 지표가 공개 리더보드에 저장됩니다. 코드는 전송되지 않습니다.</small><ol id="lbList" class="lb-list"><li class="lb-empty">기록을 불러오는 중…</li></ol><div class="lb-history-head">내 최근 실행</div><ul id="historyList" class="history-list"><li class="lb-empty">별명을 입력하면 기록을 확인합니다.</li></ul>';
+document.querySelector(".objective").insertAdjacentElement("beforebegin", board);
+
+const API_BASE = location.hostname === "localhost" ? "http://localhost:3001/api" : "/api";
+const lbStatus = document.getElementById("lbStatus");
+const lbList = document.getElementById("lbList");
+const historyList = document.getElementById("historyList");
+const submitButton = document.getElementById("lbSubmit");
+const playerInput = document.getElementById("playerName");
+
+function emptyList(target, message) {
+  const row = document.createElement("li");
+  row.className = "lb-empty";
+  row.textContent = message;
+  target.replaceChildren(row);
+}
+
+function renderLeaderboard(entries) {
+  if (!entries.length) return emptyList(lbList, "아직 성공 기록이 없습니다.");
+  lbList.replaceChildren();
+  entries.forEach(function (entry, index) {
+    const row = document.createElement("li");
+    const rank = document.createElement("span");
+    const name = document.createElement("span");
+    const score = document.createElement("b");
+    rank.className = "lb-rank";
+    rank.textContent = String(index + 1).padStart(2, "0");
+    name.className = "lb-name";
+    name.textContent = entry.player_name;
+    score.className = "lb-score";
+    score.textContent = Number(entry.score).toLocaleString() + "점";
+    row.append(rank, name, score);
+    lbList.appendChild(row);
+  });
+}
+
+function renderHistory(entries) {
+  if (!entries.length) return emptyList(historyList, "아직 제출한 실행 기록이 없습니다.");
+  historyList.replaceChildren();
+  entries.forEach(function (entry) {
+    const row = document.createElement("li");
+    const stamp = document.createElement("span");
+    const result = document.createElement("span");
+    const score = document.createElement("span");
+    stamp.className = "lb-time";
+    stamp.textContent = new Date(entry.created_at).toLocaleDateString();
+    result.className = "lb-result" + (entry.success ? "" : " fail");
+    result.textContent = entry.success ? "성공" : "미션 미완료";
+    score.className = "lb-score";
+    score.textContent = Number(entry.score).toLocaleString() + "점";
+    row.append(stamp, result, score);
+    historyList.appendChild(row);
+  });
+}
+
+async function refreshLeaderboard() {
+  try {
+    const response = await fetch(API_BASE + "/leaderboard?limit=5");
+    if (!response.ok) throw new Error("API unavailable");
+    const data = await response.json();
+    lbStatus.textContent = "API ONLINE";
+    renderLeaderboard(data.entries || []);
+    await refreshHistory();
+  } catch (_) {
+    lbStatus.textContent = "API OFFLINE";
+    emptyList(lbList, "백엔드 배포 후 기록이 표시됩니다.");
+    emptyList(historyList, "기록 서버에 연결할 수 없습니다.");
+  }
+}
+
+async function refreshHistory() {
+  const player = playerInput.value.trim();
+  if (!player) return emptyList(historyList, "별명을 입력하면 기록을 확인합니다.");
+  try {
+    const response = await fetch(API_BASE + "/runs?player=" + encodeURIComponent(player) + "&limit=5");
+    if (!response.ok) throw new Error("API unavailable");
+    const data = await response.json();
+    renderHistory(data.entries || []);
+  } catch (_) {
+    emptyList(historyList, "기록 서버에 연결할 수 없습니다.");
+  }
+}
+
+async function submitRunRecord() {
+  if (!s.latestRun) return;
+  submitButton.disabled = true;
+  submitButton.textContent = "저장 중…";
+  try {
+    const response = await fetch(API_BASE + "/runs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        player: playerInput.value.trim() || "Pilot",
+        success: s.latestRun.success,
+        distancePx: s.latestRun.distancePx,
+        durationMs: s.latestRun.durationMs,
+        collisions: s.latestRun.collisions
+      })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "기록을 저장하지 못했습니다.");
+    log("실행 기록 저장 · " + Number(data.run.score).toLocaleString() + "점", "ok");
+    s.latestRun = null;
+    await refreshLeaderboard();
+  } catch (error) {
+    log(error.message || "기록 서버에 연결할 수 없습니다.", "error");
+    submitButton.disabled = false;
+  } finally {
+    submitButton.textContent = "실행 기록 제출";
+  }
+}
+
+const originalFinish = finish;
+finish = function (kind, error) {
+  originalFinish(kind, error);
+  if (kind === "done") {
+    const success = Math.hypot(s.x - GOAL.x, s.y - GOAL.y) <= GOAL.r + R;
+    s.latestRun = {
+      success: success,
+      distancePx: Math.round(s.distance),
+      durationMs: Math.round(s.time * 1000),
+      collisions: s.hits
+    };
+    submitButton.disabled = false;
+  }
+};
+
+const originalRun = run;
+run = function () {
+  s.latestRun = null;
+  submitButton.disabled = true;
+  originalRun();
+};
+$("run").onclick = run;
+$("reset").addEventListener("click", function () {
+  s.latestRun = null;
+  submitButton.disabled = true;
+});
+submitButton.addEventListener("click", submitRunRecord);
+$("lbRefresh").addEventListener("click", refreshLeaderboard);
+playerInput.addEventListener("change", refreshHistory);
+refreshLeaderboard();

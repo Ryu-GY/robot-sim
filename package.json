@@ -1,0 +1,17 @@
+{
+  "name": "robot-sim-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Run history and leaderboard API for RoboScript",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "pg": "^8.13.1"
+  }
+}
