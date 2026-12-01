@@ -24,6 +24,26 @@
     {
       "src": "assets/battery-goal.png",
       "use": "@vercel/static"
+    },
+    {
+      "src": "assets/logo.svg",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "assets/favicon-32.png",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "assets/apple-touch-icon.png",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "assets/icon-512.png",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "site.webmanifest",
+      "use": "@vercel/static"
     }
   ],
   "rewrites": [
