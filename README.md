@@ -30,6 +30,26 @@ The Render free web service can spin down when idle. The free Postgres database 
 
 - ROS 2 is selected by default. This is a browser-side ROS-style adapter for the simulator's robot API; it does not start a native ROS 2 / `rclpy` runtime.
 - Python mode executes robot commands through the simulator API. In block mode, drag command blocks from the themed palette into the workspace; drop them between blocks to build or reorder a command stack.
+- The editors start empty; the **예제 불러오기** button loads the example for the selected language.
+
+### Code modes (ROS 2 and Python)
+
+Both code modes run a Python subset inside a Web Worker (`control-worker.js`); nothing is passed to `eval`. Supported: variables, `if`/`elif`/`else`, `while`, `for … in`, `break`/`continue`, `def`/`async def` with `return`, lists and indexing, f-strings, and the built-ins `print`, `len`, `abs`, `min`, `max`, `sum`, `round`, `int`, `float`, `str`, `range`, plus `math`, `time.sleep`, and `asyncio.sleep`. `await` is optional, and `import` lines are ignored.
+
+| Robot API | Result |
+|---|---|
+| `robot.forward(px)` / `robot.turn(deg)` | Move or turn in place (negative values go backward or left) |
+| `robot.scan()` | Distances in px for `[left, front-left, front, front-right, right]`, up to 250 px |
+| `robot.at_goal()` | `True` once the robot reaches the battery |
+| `robot.wait(ms)` / `robot.set_speed(x)` / `robot.log(...)` | Pause, set speed 0.25–2×, write to the run log |
+
+Runs stop after 200,000 interpreter steps or 60 seconds, so an endless loop can't hang the page.
+
+### Logic blocks
+
+- **만약 [direction] 거리가 [N]px보다 가까우면** runs the blocks below it when that sensor reads closer than N px; an optional **아니면** block starts the other branch.
+- **반복 [N]번** and **목표까지 반복** repeat the blocks below them; the goal loop stops after 200 rounds.
+- Every 만약 or 반복 block needs a matching **끝** block. The workspace indents grouped blocks.
 
 ## Robot character
 

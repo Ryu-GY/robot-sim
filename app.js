@@ -90,9 +90,10 @@ function metrics(){ $("distance").innerHTML=Math.round(s.distance)+' <small>px</
 function lines(){const n=Math.max(1,$("code").value.split("\n").length);$("nums").innerHTML=Array.from({length:n},(_,i)=>"<span>"+(i+1)+"</span>").join("")}
 function buttons(){$("run").disabled=s.running;$("stop").disabled=!s.running}
 function finishMotion(value){const m=s.motion;if(m){s.walkBlendFrom={angle:s.a,column:walkColumn()};s.walkBlendAge=0}s.motion=null;s.walkTime=0;s.motionAge=0;s.motionStartPose=null;if(m)m.done(value||{ok:true})}
-function scan(){const rays=[-72,-36,0,36,72].map(a=>{const q=(s.a+a)*Math.PI/180;let d=0;for(;d<250;d+=2)if(collide(s.x+Math.cos(q)*d,s.y+Math.sin(q)*d))break;return{a,d:Math.max(0,d-2)}});s.scan=rays;draw();const values=rays.map(q=>q.d);log("센서 스캔 · "+values.join(" / ")+" px");return values}
+function scan(quiet){const rays=[-72,-36,0,36,72].map(a=>{const q=(s.a+a)*Math.PI/180;let d=0;for(;d<250;d+=2)if(collide(s.x+Math.cos(q)*d,s.y+Math.sin(q)*d))break;return{a,d:Math.max(0,d-2)}});s.scan=rays;draw();const values=rays.map(q=>q.d);if(!quiet)log("센서 스캔 · "+values.join(" / ")+" px");return values}
 function command(msg){const reply=(result,error)=>s.worker&&s.worker.postMessage({type:"result",id:msg.id,result,error});const v=Number((msg.args||[])[0]);
- if(msg.name==="scan"){reply(scan());return}
+ if(msg.name==="scan"){reply(scan(Boolean((msg.args||[])[0])));return}
+ if(msg.name==="goal"){reply(Math.hypot(s.x-GOAL.x,s.y-GOAL.y)<GOAL.r+R);return}
  if(msg.name==="speed"){if(!Number.isFinite(v)||v<.25||v>2)throw Error("속도는 0.25부터 2 사이여야 합니다.");s.speed=v;$("speed").value=String(Math.max(.5,Math.min(2,v)));$("speedLabel").textContent=v.toFixed(1)+"x";reply(v);return}
  if(msg.name!=="forward"&&msg.name!=="turn")throw Error("알 수 없는 명령: "+msg.name);
  if(!Number.isFinite(v)||Math.abs(v)>(msg.name==="turn"?1440:3000))throw Error("명령 값이 허용 범위를 벗어났습니다.");
@@ -102,7 +103,7 @@ function command(msg){const reply=(result,error)=>s.worker&&s.worker.postMessage
 function onMessage(e){const m=e.data;if(m.type==="log"){log(m.message);return}if(m.type==="command"){try{command(m)}catch(err){s.worker&&s.worker.postMessage({type:"result",id:m.id,error:err.message})}return}if(m.type==="done"){finish("done");return}if(m.type==="error")finish("error",m.message)}
 function finish(kind,error){clearTimeout(s.watchdog);if(s.worker)s.worker.terminate();s.worker=null;s.running=false;if(kind==="error"){status("오류 발생","error");log(error||"코드 실행 오류","error")}else{if(Math.hypot(s.x-GOAL.x,s.y-GOAL.y)<GOAL.r+R)s.reached=true;status(s.reached?"목표 도착":"실행 완료",s.reached?"ok":"");log(s.reached?"미션 성공 · 목표에 도착했습니다.":"코드 실행이 끝났습니다.",s.reached?"ok":"")}buttons();metrics()}
 function stop(){clearTimeout(s.watchdog);if(s.motion){s.walkBlendFrom={angle:s.a,column:walkColumn()};s.walkBlendAge=0}s.motion=null;s.walkTime=0;s.motionAge=0;s.motionStartPose=null;if(s.worker)s.worker.terminate();s.worker=null;s.running=false;status("중지됨");buttons();log("실행을 중지했습니다.","error")}
-function getBlockCommands(){return Array.from($("blocksWorkspace").querySelectorAll(".block-piece")).map(block=>{const name=block.dataset.name;const input=block.querySelector("input");const direction=block.querySelector("[data-direction]");let value=name==="scan"?undefined:name==="log"?input.value:Number(input.value);if(direction)value*=Number(direction.value);if(name==="wait")value*=1000;return{name:name,value:value}})}
+function getBlockCommands(){return Array.from($("blocksWorkspace").querySelectorAll(".block-piece")).map(block=>{const name=block.dataset.name;const input=block.querySelector("input");const direction=block.querySelector("[data-direction]");if(["else","end","untilGoal"].includes(name))return{name};if(name==="ifNear")return{name,value:Number(input.value),sensor:Number(block.querySelector("[data-sensor]").value)};if(name==="repeat")return{name,value:Number(input.value)};let value=name==="scan"?undefined:name==="log"?input.value:Number(input.value);if(direction)value*=Number(direction.value);if(name==="wait")value*=1000;return{name:name,value:value}})}
 function run(){if(s.running)return;const language=$("language").value;const source=$("code").value.trim();const blocks=language==="blocks"?getBlockCommands():undefined;if(language!=="blocks"&&!source){log("실행할 코드를 입력하거나 '예제 불러오기'를 눌러 주세요.","error");return}if(language==="blocks"&&!blocks.length){log("작업 공간에 블록을 놓거나 '예제 불러오기'를 눌러 주세요.","error");return}s.language=language;s.running=true;status("실행 중","running");buttons();log(LANGUAGE_INFO[language].label+" 코드 실행을 시작합니다.");try{s.worker=new Worker("./control-worker.js");s.worker.onmessage=onMessage;s.worker.onerror=e=>finish("error",e.message);s.worker.postMessage({type:"run",language:language,code:source,blocks:blocks});s.watchdog=setTimeout(()=>{if(s.running){stop();log("60초 제한으로 자동 중지했습니다.","error")}},60000)}catch(e){finish("error",e.message)}}
 function reset(){if(s.running)stop();Object.assign(s,{x:START.x,y:START.y,a:0,trail:[{x:START.x,y:START.y}],scan:[],distance:0,time:0,scoredTime:0,walkTime:0,motionAge:0,motionStartPose:null,walkBlendFrom:null,walkBlendAge:0,hits:0,reached:false,motion:null});status("대기 중");metrics();draw();log("시뮬레이터를 초기화했습니다.")}
 function tick(t){if(!s.last)s.last=t;const dt=Math.min((t-s.last)/1000,.05);s.last=t;if(s.walkBlendFrom&&!s.motion){s.walkBlendAge+=dt;if(s.walkBlendAge>=.14)s.walkBlendFrom=null}if(s.running){s.time+=dt;s.scoredTime+=dt*(s.motion?s.speed:1);if(s.motion){s.walkTime+=dt*s.speed;s.motionAge+=dt}const m=s.motion;if(m){if(m.kind==="move"){const d=Math.min(m.left,125*s.speed*dt),a=s.a*Math.PI/180,x=s.x+Math.cos(a)*d*m.dir,y=s.y+Math.sin(a)*d*m.dir;if(collide(x,y)){s.hits++;metrics();log("충돌 감지 · 이동 중단","error");finishMotion({error:"Collision detected."})}else{s.x=x;s.y=y;s.distance+=d;m.left-=d;const p=s.trail[s.trail.length-1];if(Math.hypot(p.x-x,p.y-y)>4)s.trail.push({x:x,y:y});if(m.left<=.01)finishMotion({ok:true})}}else{const d=Math.min(m.left,110*s.speed*dt);s.a=(s.a+d*m.dir+360)%360;m.left-=d;if(m.left<=.01)finishMotion({ok:true})}}
@@ -117,12 +118,17 @@ const blocksWorkspace=$("blocksWorkspace");
 const blockPalette=$("blockPalette");
 const blockCategoryButtons=Array.from(document.querySelectorAll(".block-category"));
 const BLOCK_LIBRARY={
- forward:{label:"이동",kind:"move",unit:"px",value:130,category:"move"},
- turn:{label:"제자리에서",kind:"move",unit:"° 회전",value:90,category:"move"},
- setSpeed:{label:"속도를",kind:"control",unit:"배로 설정",value:1,category:"move"},
- wait:{label:"기다리기",kind:"control",unit:"초",value:1,category:"control"},
- scan:{label:"거리 센서 측정",kind:"sensor",unit:"",value:"",category:"sensor"},
- log:{label:"로그 출력",kind:"output",unit:"",value:"목표를 향해 이동합니다",category:"output"}
+ forward:{label:"이동",kind:"move",unit:"px",value:130,category:"move",hint:"앞으로 이동"},
+ turn:{label:"제자리에서",kind:"move",unit:"° 회전",value:90,category:"move",hint:"회전"},
+ setSpeed:{label:"속도를",kind:"control",unit:"배로 설정",value:1,category:"move",hint:"속도"},
+ scan:{label:"거리 센서 측정",kind:"sensor",unit:"",value:"",category:"sensor",hint:"로그에 표시"},
+ ifNear:{label:"만약",kind:"logic",unit:"px보다 가까우면",value:60,category:"sensor",hint:"거리 조건"},
+ else:{label:"아니면",kind:"logic",unit:"",value:"",category:"sensor",hint:"조건이 아닐 때"},
+ repeat:{label:"반복",kind:"logic",unit:"번",value:4,category:"control",hint:"횟수"},
+ untilGoal:{label:"목표까지 반복",kind:"logic",unit:"",value:"",category:"control"},
+ end:{label:"끝",kind:"logic",unit:"",value:"",category:"control",hint:"만약·반복 닫기"},
+ wait:{label:"기다리기",kind:"control",unit:"초",value:1,category:"control",hint:"대기"},
+ log:{label:"로그 출력",kind:"output",unit:"",value:"목표를 향해 이동합니다",category:"output",hint:"메시지"}
 };
 let draggedBlock=null;
 let blocksInitialized=false;
@@ -137,9 +143,15 @@ function createBlock(name,rawValue){
   choices.forEach(([value,text])=>{const option=document.createElement("option");option.value=value;option.textContent=text;direction.append(option)});
   block.append(direction);
  }
+ if(name==="ifNear"){
+  const sensor=document.createElement("select");sensor.dataset.sensor="true";sensor.setAttribute("aria-label","센서 방향");
+  [["2","앞"],["1","왼쪽 앞"],["3","오른쪽 앞"],["0","왼쪽"],["4","오른쪽"]].forEach(([value,text])=>{const option=document.createElement("option");option.value=value;option.textContent=text;sensor.append(option)});
+  const tail=document.createElement("span");tail.className="block-unit";tail.textContent="거리가";
+  block.append(sensor,tail);
+ }
  let input=null;
- if(name!=="scan"){
-  input=document.createElement("input");input.setAttribute("aria-label",meta.label+" 값");input.type=name==="log"?"text":"number";input.value=rawValue===undefined?meta.value:name==="turn"||name==="forward"?Math.abs(Number(rawValue)):rawValue;input.step=name==="setSpeed"?"0.25":name==="wait"?"0.1":"any";
+ if(!["scan","else","end","untilGoal"].includes(name)){
+  input=document.createElement("input");input.setAttribute("aria-label",meta.label+" 값");input.type=name==="log"?"text":"number";input.value=rawValue===undefined?meta.value:name==="turn"||name==="forward"?Math.abs(Number(rawValue)):rawValue;input.step=name==="setSpeed"?"0.25":name==="wait"?"0.1":name==="repeat"||name==="ifNear"?"1":"any";if(name==="repeat"){input.min="1";input.max="100"}if(name==="ifNear"){input.min="1";input.max="250"}
   if(name==="setSpeed"){input.min="0.25";input.max="2"}if(name==="wait"){input.min="0";input.max="30"}
   if(direction&&rawValue!==undefined)direction.value=Number(rawValue)<0?"-1":"1";
   block.append(input);
@@ -150,18 +162,18 @@ function createBlock(name,rawValue){
  block.addEventListener("dragend",()=>{block.classList.remove("dragging");draggedBlock=null;clearDropMarkers()});
  return block;
 }
-function updateBlockHint(){const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint)hint.hidden=Boolean(blocksWorkspace.querySelector(".block-piece"))}
+function updateBlockHint(){const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint)hint.hidden=Boolean(blocksWorkspace.querySelector(".block-piece"));let depth=0;blocksWorkspace.querySelectorAll(".block-piece").forEach(block=>{const name=block.dataset.name;if(name==="end"||name==="else")depth=Math.max(0,depth-1);block.style.marginLeft=depth*22+"px";if(["ifNear","repeat","untilGoal","else"].includes(name))depth++})}
 function addBlock(name,value,before=null){const block=createBlock(name,value);if(!block)return;blocksInitialized=true;const hint=blocksWorkspace.querySelector(".block-drop-hint");blocksWorkspace.insertBefore(block,before||hint||null);updateBlockHint()}
 function clearDropMarkers(){blocksWorkspace.querySelectorAll(".drop-before,.drop-after").forEach(block=>block.classList.remove("drop-before","drop-after"))}
 function dropTarget(event){const target=event.target.closest(".block-piece");if(!target||target===draggedBlock)return{target:null,before:blocksWorkspace.querySelector(".block-drop-hint")};const before=event.clientY<target.getBoundingClientRect().top+target.offsetHeight/2;target.classList.toggle("drop-before",before);target.classList.toggle("drop-after",!before);return{target:target,before:before?target:target.nextElementSibling}}
-function renderPalette(category){blockPalette.replaceChildren();Object.entries(BLOCK_LIBRARY).filter(([,meta])=>meta.category===category).forEach(([name,meta])=>{const button=document.createElement("button");button.type="button";button.className="palette-block palette-"+meta.kind;button.textContent=meta.label+(name==="forward"?" · 앞으로 이동":name==="turn"?" · 회전":name==="setSpeed"?" · 속도":name==="wait"?" · 대기":name==="scan"?" · 센서":" · 메시지");button.draggable=true;button.setAttribute("aria-label",button.textContent+" 블록을 끌거나 클릭해 추가");button.onclick=()=>addBlock(name);button.addEventListener("dragstart",event=>{draggedBlock=null;event.dataTransfer.effectAllowed="copy";event.dataTransfer.setData("text/plain","new:"+name)});blockPalette.append(button)})}
+function renderPalette(category){blockPalette.replaceChildren();Object.entries(BLOCK_LIBRARY).filter(([,meta])=>meta.category===category).forEach(([name,meta])=>{const button=document.createElement("button");button.type="button";button.className="palette-block palette-"+meta.kind;button.textContent=meta.label+(meta.hint?" · "+meta.hint:"");button.draggable=true;button.setAttribute("aria-label",button.textContent+" 블록을 끌거나 클릭해 추가");button.onclick=()=>addBlock(name);button.addEventListener("dragstart",event=>{draggedBlock=null;event.dataTransfer.effectAllowed="copy";event.dataTransfer.setData("text/plain","new:"+name)});blockPalette.append(button)})}
 blockCategoryButtons.forEach(button=>button.addEventListener("click",()=>{blockCategoryButtons.forEach(item=>item.classList.toggle("active",item===button));renderPalette(button.dataset.category)}));
 renderPalette("move");
 blocksWorkspace.addEventListener("dragover",event=>{event.preventDefault();clearDropMarkers();dropTarget(event);const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint&&!blocksWorkspace.querySelector(".block-piece"))hint.classList.add("drag-over")});
 blocksWorkspace.addEventListener("dragleave",event=>{if(!blocksWorkspace.contains(event.relatedTarget)){clearDropMarkers();const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint)hint.classList.remove("drag-over")}});
 blocksWorkspace.addEventListener("drop",event=>{event.preventDefault();const location=dropTarget(event);const name=event.dataTransfer.getData("text/plain");if(draggedBlock){if(location.target){if(location.before)blocksWorkspace.insertBefore(draggedBlock,location.target);else blocksWorkspace.insertBefore(draggedBlock,location.target.nextElementSibling)}else blocksWorkspace.insertBefore(draggedBlock,location.before||null)}else if(name.startsWith("new:")){addBlock(name.slice(4),undefined,location.before)}clearDropMarkers();const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint)hint.classList.remove("drag-over");updateBlockHint()});
 function loadExample(){const language=languageSelect.value;if(language==="blocks"){blocksWorkspace.querySelectorAll(".block-piece").forEach(block=>block.remove());blocksInitialized=true;[[ "forward",130 ],[ "turn",-90 ],[ "forward",335 ],[ "turn",90 ],[ "forward",580 ]].forEach(([name,value])=>addBlock(name,value));return}codeEditor.value=EXAMPLES[language]||EXAMPLES.ros2;codeDrafts[language]=codeEditor.value;lines()}
-function updateEditorLanguage(){if(s.language&&s.language!=="blocks")codeDrafts[s.language]=codeEditor.value;const next=languageSelect.value;s.language=next;const info=LANGUAGE_INFO[next];$("filename").textContent=info.file;$("editorStatus").textContent="READY";document.querySelector(".editor .sub").textContent="로봇 동작을 코드로 작성하세요";const isBlocks=next==="blocks";blocksPanel.hidden=!isBlocks;editRow.hidden=isBlocks;if(!isBlocks){codeEditor.value=codeDrafts[next]||"";lines()}const prefixes={python:"",ros2:"await "};const methods=["forward(px)","turn(deg)","scan()","wait(ms)","setSpeed(x)"];document.querySelectorAll(".apirow code").forEach((code,index)=>{code.textContent=isBlocks?["이동 블록 · 거리(px)","회전 블록 · 각도(deg)","센서 블록","대기 블록 · 시간(ms)","속도 블록 · 배율(x)"][index]:(prefixes[next]||"")+"robot."+methods[index]});document.querySelector(".tip").innerHTML="<b>TIP</b>"+(next==="blocks"?"블록을 위에서 아래 순서대로 실행합니다.":next==="ros2"?"명령을 await로 차례대로 실행합니다.":"한 줄에 로봇 명령 하나를 입력해 실행합니다.")}
+function updateEditorLanguage(){if(s.language&&s.language!=="blocks")codeDrafts[s.language]=codeEditor.value;const next=languageSelect.value;s.language=next;const info=LANGUAGE_INFO[next];$("filename").textContent=info.file;$("editorStatus").textContent="READY";document.querySelector(".editor .sub").textContent="로봇 동작을 코드로 작성하세요";const isBlocks=next==="blocks";blocksPanel.hidden=!isBlocks;editRow.hidden=isBlocks;if(!isBlocks){codeEditor.value=codeDrafts[next]||"";lines()}const prefixes={python:"",ros2:"await "};const methods=["forward(px)","turn(deg)","scan()","wait(ms)","setSpeed(x)","at_goal()"];document.querySelectorAll(".apirow code").forEach((code,index)=>{code.textContent=isBlocks?["이동 블록 · 거리(px)","회전 블록 · 각도(deg)","만약 블록 · 센서 거리 조건","대기 블록 · 시간(초)","속도 블록 · 배율(x)","반복 블록 · 끝 블록까지"][index]:(prefixes[next]||"")+"robot."+methods[index]});document.querySelector(".tip").innerHTML="<b>TIP</b>"+(next==="blocks"?"'만약'·'반복' 블록은 '끝' 블록까지를 한 묶음으로 실행합니다.":"변수·if·for·while·함수를 쓸 수 있어요. scan()은 [왼쪽, 왼쪽 앞, 앞, 오른쪽 앞, 오른쪽] 거리를 돌려줘요."+(next==="ros2"?" await는 붙여도 되고 빼도 돼요.":""))}
 languageSelect.addEventListener("change",updateEditorLanguage);
 $("clearBlocks").addEventListener("click",()=>{blocksWorkspace.querySelectorAll(".block-piece").forEach(block=>block.remove());updateBlockHint()});
 $("run").onclick=run;$("stop").onclick=stop;$("reset").onclick=reset;$("example").onclick=()=>{loadExample();log("예제 코드를 불러왔습니다.")};$("clear").onclick=()=>{$("output").innerHTML='<div class="log muted"><time>--:--</time><span>로그를 지웠습니다.</span></div>'};
