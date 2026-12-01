@@ -34,7 +34,13 @@ The Render free web service can spin down when idle. The free Postgres database 
 
 ### Code modes (ROS 2 and Python)
 
-Both code modes run a Python subset inside a Web Worker (`control-worker.js`); nothing is passed to `eval`. Supported: variables, `if`/`elif`/`else`, `while`, `for … in`, `break`/`continue`, `def`/`async def` with `return`, lists and indexing, f-strings, and the built-ins `print`, `len`, `abs`, `min`, `max`, `sum`, `round`, `int`, `float`, `str`, `range`, plus `math`, `time.sleep`, and `asyncio.sleep`. `await` is optional, and `import` lines are ignored.
+Both code modes run a Python subset inside a Web Worker (`control-worker.js`); nothing is passed to `eval`. `await` is optional, and `import` lines are ignored.
+
+- Statements: variables and tuple unpacking (`a, b = b, a`), `+=` and friends, `if`/`elif`/`else`, `while`, `for … in`, `break`/`continue`/`pass`, `def`/`async def` with defaults, `*args`, `**kwargs` and `return`, `lambda`, `class` with single inheritance and `super()`, `try`/`except`/`else`/`finally`, `raise`, `assert`, `del`, `global`
+- Values: numbers, strings, `True`/`False`/`None`, lists, tuples, dicts, slices (`a[1:3]`, `a[::-1]`), list and dict comprehensions, f-strings, `str.format()` and `%` formatting
+- Built-ins: `print`, `len`, `range`, `enumerate`, `zip`, `sorted`, `reversed`, `min`, `max`, `sum`, `abs`, `round`, `pow`, `int`, `float`, `str`, `bool`, `list`, `tuple`, `dict`, `isinstance`, `hasattr`, `getattr`, `setattr`, common string/list/dict methods, the standard exception classes, `math`, `time.sleep`, and `asyncio.sleep`
+- ROS 2 style: `class MyNode(Node)` works; `self.robot` is the robot, `self.get_logger().info()` writes to the run log, and `rclpy.init()`/`spin()`/`shutdown()` are no-ops
+- Not supported: sets, `with`, generators/`yield`, decorators, multiple inheritance, and real module imports
 
 | Robot API | Result |
 |---|---|

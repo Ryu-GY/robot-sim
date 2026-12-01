@@ -22,16 +22,27 @@ function logArgs(args) {
 }
 
 // ---- Python-subset interpreter used by the ROS 2 and Python modes ----
-// Supports variables, if/elif/else, while, for-in, break/continue, def/return,
-// lists, f-strings and common built-ins. "await" is accepted and ignored.
+// Supports variables, tuple unpacking, if/elif/else, while, for-in, break/continue,
+// def/return, classes with inheritance and super(), lists, tuples, dicts, slices,
+// f-strings and common built-ins. "await" is accepted and ignored.
 
-const KEYWORDS = new Set(["if", "elif", "else", "while", "for", "in", "not", "and", "or", "break", "continue", "pass", "def", "async", "await", "return", "True", "False", "None", "import", "from", "as", "global", "nonlocal", "is"]);
+const KEYWORDS = new Set(["if", "elif", "else", "while", "for", "in", "not", "and", "or", "break", "continue", "pass", "def", "class", "async", "await", "return", "True", "False", "None", "import", "from", "as", "global", "nonlocal", "is", "lambda", "try", "except", "finally", "raise", "assert", "del", "with"]);
 const STEP_LIMIT = 200000;
 const CALL_DEPTH_LIMIT = 100;
 
 class BreakSignal {}
 class ContinueSignal {}
 class ReturnSignal { constructor(value) { this.value = value; } }
+class PyTuple extends Array {}
+class PyDict { constructor() { this.map = new Map(); } }
+class PyClass { constructor(name, base, attrs) { this.name = name; this.base = base; this.attrs = attrs; } }
+class PyInstance { constructor(cls) { this.cls = cls; this.attrs = new Map(); } }
+class SuperProxy { constructor(cls, self) { this.cls = cls; this.self = self; } }
+class RaiseSignal { constructor(instance, line) { this.instance = instance; this.line = line; } }
+const typedError = (type, line, message) => Object.assign(Error(line + "행: " + message), { pyType: type });
+const fatalError = message => Object.assign(Error(message), { fatal: true });
+
+const tuple = items => PyTuple.from(items);
 
 function unescapeString(raw) {
   return raw.replace(/\\(.)/g, (_, ch) => ({ n: "\n", t: "\t", "\\": "\\", "'": "'", '"': '"' })[ch] ?? "\\" + ch);
@@ -107,6 +118,20 @@ function parseProgram(source) {
   const expectOp = value => (isOp(value) ? take() : fail("'" + value + "'가 필요해요."));
   const endOfLine = () => is("NEWLINE") || is("EOF");
 
+  function nameTargets(what) {
+    const targets = [];
+    const paren = isOp("(") ? take() : null;
+    for (;;) {
+      const target = take();
+      if (target.type !== "NAME") fail(what + " 다음에는 변수 이름이 필요해요.", target);
+      targets.push(target.value);
+      if (!isOp(",")) break;
+      take();
+    }
+    if (paren) expectOp(")");
+    return targets;
+  }
+
   function block() {
     if (!is("NEWLINE")) return simpleStatements();
     take();
@@ -132,14 +157,16 @@ function parseProgram(source) {
       }
       if (token.value === "for") {
         take();
-        const target = take();
-        if (target.type !== "NAME") fail("for 다음에는 변수 이름이 필요해요.", target);
+        const targets = nameTargets("for");
         if (!isKw("in")) fail("for 문에는 'in'이 필요해요.");
         take();
         const iter = expression();
         expectOp(":");
-        return [{ type: "For", name: target.value, iter, body: block(), line: token.line }];
+        return [{ type: "For", targets, iter, body: block(), line: token.line }];
       }
+      if (token.value === "class") return [classDef()];
+      if (token.value === "try") return [tryStatement()];
+      if (token.value === "with") fail("with 문은 지원하지 않아요.");
       if (token.value === "async") {
         take();
         if (!isKw("def")) fail("async 다음에는 def가 필요해요.");
@@ -160,25 +187,84 @@ function parseProgram(source) {
     return { type: "If", test, body, orelse, line: token.line };
   }
 
+  function tryStatement() {
+    const token = take();
+    expectOp(":");
+    const body = block();
+    const handlers = [];
+    while (isKw("except")) {
+      const at = take();
+      let kind = null;
+      let name = null;
+      if (!isOp(":")) {
+        kind = expression();
+        if (isKw("as")) {
+          take();
+          const alias = take();
+          if (alias.type !== "NAME") fail("as 다음에는 변수 이름이 필요해요.", alias);
+          name = alias.value;
+        }
+      }
+      expectOp(":");
+      handlers.push({ kind, name, body: block(), line: at.line });
+    }
+    let orelse = [];
+    let final = [];
+    if (isKw("else")) {
+      if (!handlers.length) fail("except 없이 else를 쓸 수 없어요.");
+      take(); expectOp(":"); orelse = block();
+    }
+    if (isKw("finally")) { take(); expectOp(":"); final = block(); }
+    if (!handlers.length && !final.length) fail("try 다음에는 except나 finally가 필요해요.", token);
+    return { type: "Try", body, handlers, orelse, final, line: token.line };
+  }
+
+  function classDef() {
+    const token = take();
+    const name = take();
+    if (name.type !== "NAME") fail("class 다음에는 클래스 이름이 필요해요.", name);
+    let base = null;
+    if (isOp("(")) {
+      take();
+      if (!isOp(")")) base = expression();
+      if (isOp(",")) fail("부모 클래스는 하나만 쓸 수 있어요.");
+      expectOp(")");
+    }
+    expectOp(":");
+    return { type: "Class", name: name.value, base, body: block(), line: token.line };
+  }
+
   function functionDef() {
     const token = take();
     const name = take();
     if (name.type !== "NAME") fail("def 다음에는 함수 이름이 필요해요.", name);
     expectOp("(");
-    const params = [];
-    while (!isOp(")")) {
-      const param = take();
-      if (param.type !== "NAME") fail("매개변수 이름이 필요해요.", param);
-      if (isOp(":")) { take(); expression(); }
-      let fallback = null;
-      if (isOp("=")) { take(); fallback = expression(); }
-      params.push({ name: param.value, fallback });
-      if (!isOp(")")) expectOp(",");
-    }
+    const params = parseParams(")");
     take();
     if (isOp("->")) { take(); expression(); }
     expectOp(":");
     return { type: "Def", name: name.value, params, body: block(), line: token.line };
+  }
+
+  function parseParams(closer) {
+    const params = [];
+    while (!isOp(closer)) {
+      let kind = "plain";
+      if (isOp("**")) { take(); kind = "dstar"; }
+      else if (isOp("*")) {
+        take();
+        kind = "star";
+        if (isOp(",")) { take(); continue; }
+      }
+      const param = take();
+      if (param.type !== "NAME") fail("매개변수 이름이 필요해요.", param);
+      if (closer === ")" && isOp(":")) { take(); expression(); }
+      let fallback = null;
+      if (kind === "plain" && isOp("=")) { take(); fallback = expression(); }
+      params.push({ name: param.value, fallback, kind });
+      if (!isOp(closer)) expectOp(",");
+    }
+    return params;
   }
 
   function simpleStatements() {
@@ -194,32 +280,94 @@ function parseProgram(source) {
       if (token.value === "pass") { take(); return { type: "Pass", line: token.line }; }
       if (token.value === "break") { take(); return { type: "Break", line: token.line }; }
       if (token.value === "continue") { take(); return { type: "Continue", line: token.line }; }
-      if (token.value === "return") { take(); return { type: "Return", value: endOfLine() ? null : expression(), line: token.line }; }
-      if (["import", "from", "global", "nonlocal"].includes(token.value)) {
+      if (token.value === "return") { take(); return { type: "Return", value: endOfLine() ? null : exprList(), line: token.line }; }
+      if (token.value === "global" || token.value === "nonlocal") {
+        take();
+        const names = [];
+        for (;;) {
+          const name = take();
+          if (name.type !== "NAME") fail(token.value + " 다음에는 변수 이름이 필요해요.", name);
+          names.push(name.value);
+          if (!isOp(",")) break;
+          take();
+        }
+        return { type: "Global", names, line: token.line };
+      }
+      if (token.value === "raise") {
+        take();
+        return { type: "Raise", value: endOfLine() ? null : expression(), line: token.line };
+      }
+      if (token.value === "assert") {
+        take();
+        const test = expression();
+        let message = null;
+        if (isOp(",")) { take(); message = expression(); }
+        return { type: "Assert", test, message, line: token.line };
+      }
+      if (token.value === "del") {
+        take();
+        const targets = [];
+        for (;;) {
+          const target = expression();
+          if (!["Name", "Index", "Attr"].includes(target.type)) fail("del 다음에는 변수, 리스트·딕셔너리 칸, 속성이 필요해요.");
+          targets.push(target);
+          if (!isOp(",")) break;
+          take();
+        }
+        return { type: "Del", targets, line: token.line };
+      }
+      if (token.value === "import" || token.value === "from") {
         while (!endOfLine()) take();
         return { type: "Pass", line: token.line };
       }
     }
-    const target = expression();
+    const target = exprList();
     if (isOp(":") && target.type === "Name") { take(); expression(); if (!isOp("=")) return { type: "Pass", line: token.line }; }
     if (isOp("=")) {
-      take();
-      assertTarget(target);
-      return { type: "Assign", target, value: expression(), line: token.line };
+      const targets = [target];
+      let value;
+      for (;;) {
+        take();
+        value = exprList();
+        if (!isOp("=")) break;
+        targets.push(value);
+      }
+      targets.forEach(assertTarget);
+      return { type: "Assign", targets, value, line: token.line };
     }
     if (is("OP") && ["+=", "-=", "*=", "/=", "//=", "%=", "**="].includes(peek().value)) {
       const op = take().value.slice(0, -1);
-      assertTarget(target);
+      if (!["Name", "Index", "Attr"].includes(target.type)) fail("'" + op + "=' 왼쪽에는 변수 하나만 쓸 수 있어요.");
       return { type: "AugAssign", target, op, value: expression(), line: token.line };
     }
     return { type: "Expr", expr: target, line: token.line };
   }
 
   function assertTarget(node) {
-    if (node.type !== "Name" && node.type !== "Index") fail("값을 넣을 수 있는 자리는 변수나 리스트 칸뿐이에요.");
+    if (node.type === "Tuple" || node.type === "List") { node.items.forEach(assertTarget); return; }
+    if (node.type === "Slice") fail("슬라이스 자리에는 값을 넣을 수 없어요.");
+    if (!["Name", "Index", "Attr"].includes(node.type)) fail("값을 넣을 수 있는 자리는 변수, 리스트·딕셔너리 칸, 속성뿐이에요.");
+  }
+
+  function exprList() {
+    const first = expression();
+    if (!isOp(",")) return first;
+    const items = [first];
+    while (isOp(",")) {
+      take();
+      if (endOfLine() || isOp("=") || isOp(")")) break;
+      items.push(expression());
+    }
+    return { type: "Tuple", items };
   }
 
   function expression() {
+    if (isKw("lambda")) {
+      const token = take();
+      const params = parseParams(":");
+      take();
+      return { type: "Lambda", params, body: expression(), line: token.line };
+    }
     const value = orExpr();
     if (isKw("if")) {
       take();
@@ -296,16 +444,33 @@ function parseProgram(source) {
             const key = take().value;
             take();
             kwargs[key] = expression();
-          } else args.push(expression());
+          } else if (isOp("**")) { take(); args.push({ type: "DStar", value: expression() }); }
+          else if (isOp("*")) { take(); args.push({ type: "Star", value: expression() }); }
+          else {
+            const arg = expression();
+            args.push(isKw("for") ? { type: "ListComp", element: arg, clauses: compClauses() } : arg);
+          }
           if (!isOp(")")) expectOp(",");
         }
         take();
         node = { type: "Call", func: node, args, kwargs, line: open.line };
       } else if (isOp("[")) {
         const open = take();
-        const index = expression();
+        let lower = null;
+        let upper = null;
+        let step = null;
+        let slice = false;
+        if (!isOp(":")) lower = exprList();
+        if (isOp(":")) {
+          slice = true;
+          take();
+          if (!isOp("]") && !isOp(":")) upper = expression();
+          if (isOp(":")) { take(); if (!isOp("]")) step = expression(); }
+        }
         expectOp("]");
-        node = { type: "Index", target: node, index, line: open.line };
+        node = slice
+          ? { type: "Slice", target: node, lower, upper, step, line: open.line }
+          : { type: "Index", target: node, index: lower, line: open.line };
       } else if (isOp(".")) {
         const dot = take();
         const name = take();
@@ -314,6 +479,21 @@ function parseProgram(source) {
       } else return node;
     }
   }
+  function compClauses() {
+    const clauses = [];
+    while (isKw("for")) {
+      take();
+      const targets = nameTargets("for");
+      if (!isKw("in")) fail("for에는 'in'이 필요해요.");
+      take();
+      const iter = orExpr();
+      const conditions = [];
+      while (isKw("if")) { take(); conditions.push(orExpr()); }
+      clauses.push({ targets, iter, conditions });
+    }
+    return clauses;
+  }
+
   function atom() {
     const token = take();
     if (token.type === "NUM") return { type: "Const", value: token.value };
@@ -332,21 +512,45 @@ function parseProgram(source) {
     if (token.type === "KW" && token.value === "None") return { type: "Const", value: null };
     if (token.type === "NAME") return { type: "Name", name: token.value, line: token.line };
     if (token.type === "OP" && token.value === "(") {
+      if (isOp(")")) { take(); return { type: "Tuple", items: [] }; }
       const inner = expression();
+      if (isKw("for")) { const comp = { type: "ListComp", element: inner, clauses: compClauses() }; expectOp(")"); return comp; }
       if (isOp(",")) {
         const items = [inner];
         while (isOp(",")) { take(); if (isOp(")")) break; items.push(expression()); }
         expectOp(")");
-        return { type: "List", items };
+        return { type: "Tuple", items };
       }
       expectOp(")");
       return inner;
     }
     if (token.type === "OP" && token.value === "[") {
       const items = [];
-      while (!isOp("]")) { items.push(expression()); if (!isOp("]")) expectOp(","); }
+      while (!isOp("]")) {
+        items.push(expression());
+        if (items.length === 1 && isKw("for")) { const comp = { type: "ListComp", element: items[0], clauses: compClauses() }; expectOp("]"); return comp; }
+        if (!isOp("]")) expectOp(",");
+      }
       take();
       return { type: "List", items };
+    }
+    if (token.type === "OP" && token.value === "{") {
+      const keys = [];
+      const values = [];
+      while (!isOp("}")) {
+        keys.push(expression());
+        if (!isOp(":")) fail("딕셔너리는 {키: 값} 형태로 써 주세요. 집합(set)은 지원하지 않아요.");
+        take();
+        values.push(expression());
+        if (keys.length === 1 && isKw("for")) {
+          const comp = { type: "DictComp", key: keys[0], value: values[0], clauses: compClauses(), line: token.line };
+          expectOp("}");
+          return comp;
+        }
+        if (!isOp("}")) expectOp(",");
+      }
+      take();
+      return { type: "Dict", keys, values, line: token.line };
     }
     if (token.type === "NEWLINE" || token.type === "EOF") fail("문장이 중간에 끝났어요.", token);
     fail("'" + (token.value ?? token.type) + "' 자리에 값이 필요해요.", token);
@@ -394,20 +598,45 @@ function formatValue(value, nested) {
   if (value === null || value === undefined) return "None";
   if (value === true) return "True";
   if (value === false) return "False";
-  if (typeof value === "number") return Number.isInteger(value) ? String(value) : String(Math.round(value * 1e6) / 1e6);
+  if (typeof value === "number") {
+    if (value === Infinity) return "inf";
+    if (value === -Infinity) return "-inf";
+    return Number.isInteger(value) ? String(value) : String(Math.round(value * 1e6) / 1e6);
+  }
   if (typeof value === "string") return nested ? "'" + value + "'" : value;
+  if (value instanceof PyTuple) return "(" + value.map(item => formatValue(item, true)).join(", ") + (value.length === 1 ? ",)" : ")");
   if (Array.isArray(value)) return "[" + value.map(item => formatValue(item, true)).join(", ") + "]";
+  if (value instanceof PyDict) return "{" + Array.from(value.map.values(), ([key, item]) => formatValue(key, true) + ": " + formatValue(item, true)).join(", ") + "}";
+  if (value instanceof PyClass) return "<class '" + value.name + "'>";
+  if (value instanceof PyInstance) {
+    const args = value.attrs.get("args");
+    if (args instanceof PyTuple) return args.length === 0 ? "" : args.length === 1 ? formatValue(args[0]) : formatValue(args);
+    return "<" + value.cls.name + " 객체>";
+  }
   if (typeof value === "function" || (value && value.def)) return "<function>";
   return "<object>";
 }
 
 function truthy(value) {
-  return Array.isArray(value) ? value.length > 0 : Boolean(value);
+  if (Array.isArray(value)) return value.length > 0;
+  if (value instanceof PyDict) return value.map.size > 0;
+  return Boolean(value);
 }
 
 function sameValue(a, b) {
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((item, i) => sameValue(item, b[i]));
+  if (a instanceof PyDict && b instanceof PyDict) {
+    if (a.map.size !== b.map.size) return false;
+    for (const [key, [, value]] of a.map) if (!b.map.has(key) || !sameValue(value, b.map.get(key)[1])) return false;
+    return true;
+  }
   return a === b;
+}
+
+function isPlainObject(value) {
+  if (!value || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto !== null && Object.getPrototypeOf(proto) === null;
 }
 
 async function runProgram(source, robot) {
@@ -418,15 +647,38 @@ async function runProgram(source, robot) {
   let loudScan = false;
 
   const tick = line => {
-    if (!active) throw Error("Execution stopped");
-    if (++steps > STEP_LIMIT) throw Error(line + "행: 실행 단계가 너무 많아 멈췄어요. 끝나지 않는 반복이 있는지 확인해 주세요.");
+    if (!active) throw fatalError("Execution stopped");
+    if (++steps > STEP_LIMIT) throw fatalError(line + "행: 실행 단계가 너무 많아 멈췄어요. 끝나지 않는 반복이 있는지 확인해 주세요.");
   };
-  const say = args => postMessage({ type: "log", message: args.map(value => formatValue(value)).join(" ") });
+  const say = (args, sep = " ") => postMessage({ type: "log", message: args.map(value => formatValue(value)).join(sep) });
   const number = (value, line, what) => {
-    if (typeof value !== "number" || !Number.isFinite(value)) throw Error(line + "행: " + what + "에는 숫자가 필요해요.");
+    if (typeof value === "boolean") return Number(value);
+    if (typeof value !== "number" || Number.isNaN(value)) throw typedError("TypeError", line, what + "에는 숫자가 필요해요.");
     return value;
   };
   const nums = (args, line, name) => args.map(value => number(value, line, name + "()"));
+  const items = (value, line) => {
+    if (Array.isArray(value)) return Array.from(value);
+    if (typeof value === "string") return [...value];
+    if (value instanceof PyDict) return Array.from(value.map.values(), ([key]) => key);
+    throw typedError("TypeError", line, formatValue(value, true) + "은(는) 하나씩 꺼낼 수 없는 값이에요.");
+  };
+  const dictKey = (key, line) => {
+    if (Array.isArray(key) && !(key instanceof PyTuple)) throw typedError("TypeError", line, "리스트는 딕셔너리 키로 쓸 수 없어요. 튜플을 써 주세요.");
+    if (key instanceof PyDict || key instanceof PyInstance) throw typedError("TypeError", line, "이 값은 딕셔너리 키로 쓸 수 없어요.");
+    if (typeof key === "boolean") return "n:" + Number(key);
+    if (typeof key === "number") return "n:" + key;
+    if (typeof key === "string") return "s:" + key;
+    if (key === null) return "None";
+    return "t:" + key.map(item => dictKey(item, line)).join("\u0001");
+  };
+  const dictGet = (dict, key, line) => {
+    const entry = dict.map.get(dictKey(key, line));
+    if (!entry) throw typedError("KeyError", line, "딕셔너리에 " + formatValue(key, true) + " 키가 없어요.");
+    return entry[1];
+  };
+  const dictSet = (dict, key, value, line) => dict.map.set(dictKey(key, line), [key, value]);
+  const kwFlag = (kwargs, name) => Boolean(kwargs && kwargs[name]);
 
   const robotApi = {
     forward: async (args, line) => { await robot.forward(number(args[0], line, "forward()")); return null; },
@@ -440,45 +692,169 @@ async function runProgram(source, robot) {
   robotApi.set_speed = robotApi.setSpeed;
   robotApi.at_goal = robotApi.atGoal;
   const sleep = async (args, line) => { await robot.wait(number(args[0], line, "sleep()") * 1000); return null; };
+  const logOut = async args => { say(args); return null; };
+  const logger = { info: logOut, warn: logOut, warning: logOut, error: logOut, debug: logOut };
+  const NodeClass = new PyClass("Node", null, new Map(Object.entries({
+    __init__: async args => { if (args[0] instanceof PyInstance) args[0].attrs.set("robot", robotApi); return null; },
+    get_logger: async () => logger,
+    destroy_node: async () => null
+  })));
+
+  const ExceptionClass = new PyClass("Exception", null, new Map(Object.entries({
+    __init__: async args => { if (args[0] instanceof PyInstance) args[0].attrs.set("args", tuple(args.slice(1))); return null; }
+  })));
+  const exceptionClasses = { Exception: ExceptionClass, BaseException: ExceptionClass };
+  for (const name of ["ValueError", "TypeError", "KeyError", "IndexError", "ZeroDivisionError", "NameError", "AttributeError", "RuntimeError", "AssertionError", "StopIteration", "NotImplementedError"]) {
+    exceptionClasses[name] = new PyClass(name, ExceptionClass, new Map());
+  }
+  const isException = cls => { for (let current = cls; current; current = current.base) if (current === ExceptionClass) return true; return false; };
+  const makeException = (name, message) => {
+    const instance = new PyInstance(exceptionClasses[name] || exceptionClasses.RuntimeError);
+    instance.attrs.set("args", tuple(message === undefined ? [] : [message]));
+    return instance;
+  };
+  const toPyException = error => {
+    if (error instanceof RaiseSignal) return error.instance;
+    if (!(error instanceof Error) || error.fatal || error.message === "Execution stopped") return null;
+    return makeException(error.pyType || "RuntimeError", error.message.replace(/^\d+행: /, ""));
+  };
+  const handling = [];
+  const parseNumber = (value, line, what) => {
+    if (typeof value !== "string") return value;
+    const parsed = value.trim() === "" ? NaN : Number(value);
+    if (Number.isNaN(parsed)) throw typedError("ValueError", line, what + "에 숫자로 바꿀 수 없는 문자열 " + formatValue(value, true) + "이 들어왔어요.");
+    return parsed;
+  };
+  const applySpec = (value, spec) => {
+    const fixed = spec.match(/^\.(\d+)f$/);
+    if (fixed && typeof value === "number") return value.toFixed(Number(fixed[1]));
+    if (spec === "d" && typeof value === "number") return String(Math.trunc(value));
+    return formatValue(value);
+  };
+  const formatString = (text, args, kwargs, line) => {
+    let auto = 0;
+    return text.replace(/\{\{|\}\}|\{([^{}]*)\}/g, (match, field) => {
+      if (match === "{{") return "{";
+      if (match === "}}") return "}";
+      const colon = field.indexOf(":");
+      const name = colon >= 0 ? field.slice(0, colon) : field;
+      const spec = colon >= 0 ? field.slice(colon + 1) : "";
+      let value;
+      if (name === "") value = args[auto++];
+      else if (/^\d+$/.test(name)) value = args[Number(name)];
+      else if (Object.prototype.hasOwnProperty.call(kwargs, name)) value = kwargs[name];
+      else throw typedError("KeyError", line, "format()에 '" + name + "' 값이 없어요.");
+      if (value === undefined) throw typedError("IndexError", line, "format()에 넣을 값이 모자라요.");
+      return applySpec(value, spec);
+    });
+  };
+  function percentFormat(text, values, line) {
+    const list = values instanceof PyTuple ? Array.from(values) : [values];
+    let index = 0;
+    const out = text.replace(/%(\.\d+)?([sdif%])/g, (match, precision, kind) => {
+      if (kind === "%") return "%";
+      if (index >= list.length) throw typedError("TypeError", line, "% 포맷에 넣을 값이 모자라요.");
+      const value = list[index++];
+      if (kind === "s") return formatValue(value);
+      const n = number(value, line, "% 포맷");
+      if (kind === "d" || kind === "i") return String(Math.trunc(n));
+      return n.toFixed(precision ? Number(precision.slice(1)) : 6);
+    });
+    if (index < list.length) throw typedError("TypeError", line, "% 포맷에 값이 너무 많아요.");
+    return out;
+  }
 
   const builtins = new Map(Object.entries({
+    ...exceptionClasses,
     robot: robotApi,
     node: { robot: robotApi },
+    Node: NodeClass,
     __name__: "__main__",
-    print: async args => { say(args); return null; },
+    print: async (args, line, kwargs) => { say(args, typeof kwargs.sep === "string" ? kwargs.sep : " "); return null; },
     len: async (args, line) => {
-      if (typeof args[0] !== "string" && !Array.isArray(args[0])) throw Error(line + "행: len()에는 리스트나 문자열이 필요해요.");
-      return args[0].length;
+      if (typeof args[0] === "string" || Array.isArray(args[0])) return args[0].length;
+      if (args[0] instanceof PyDict) return args[0].map.size;
+      throw Error(line + "행: len()에는 리스트, 튜플, 문자열, 딕셔너리가 필요해요.");
     },
     abs: async (args, line) => Math.abs(number(args[0], line, "abs()")),
-    min: async (args, line) => Math.min(...nums(Array.isArray(args[0]) && args.length === 1 ? args[0] : args, line, "min")),
-    max: async (args, line) => Math.max(...nums(Array.isArray(args[0]) && args.length === 1 ? args[0] : args, line, "max")),
-    sum: async (args, line) => nums(args[0] || [], line, "sum").reduce((a, b) => a + b, 0),
+    min: async (args, line) => Math.min(...nums(args.length === 1 ? items(args[0], line) : args, line, "min")),
+    max: async (args, line) => Math.max(...nums(args.length === 1 ? items(args[0], line) : args, line, "max")),
+    sum: async (args, line) => nums(items(args[0] || [], line), line, "sum").reduce((a, b) => a + b, 0),
     round: async (args, line) => {
-      const digits = args[1] === undefined ? 0 : number(args[1], line, "round()");
+      const digits = args[1] === undefined || args[1] === null ? 0 : number(args[1], line, "round()");
       const factor = 10 ** digits;
       return Math.round(number(args[0], line, "round()") * factor) / factor;
     },
-    int: async (args, line) => {
-      const value = typeof args[0] === "string" ? Number(args[0]) : args[0];
-      return Math.trunc(number(value, line, "int()"));
-    },
-    float: async (args, line) => number(typeof args[0] === "string" ? Number(args[0]) : args[0], line, "float()"),
+    int: async (args, line) => Math.trunc(number(parseNumber(args[0], line, "int()"), line, "int()")),
+    float: async (args, line) => number(parseNumber(args[0], line, "float()"), line, "float()"),
     str: async args => formatValue(args[0]),
     bool: async args => truthy(args[0]),
-    list: async args => (Array.isArray(args[0]) ? args[0].slice() : typeof args[0] === "string" ? [...args[0]] : []),
+    list: async (args, line) => (args.length ? items(args[0], line) : []),
+    tuple: async (args, line) => tuple(args.length ? items(args[0], line) : []),
+    dict: async (args, line, kwargs) => {
+      const dict = new PyDict();
+      if (args[0] instanceof PyDict) for (const [key, value] of args[0].map.values()) dictSet(dict, key, value, line);
+      else if (args.length) for (const pair of items(args[0], line)) {
+        const kv = items(pair, line);
+        if (kv.length !== 2) throw Error(line + "행: dict()에는 (키, 값) 쌍이 필요해요.");
+        dictSet(dict, kv[0], kv[1], line);
+      }
+      for (const [key, value] of Object.entries(kwargs)) dictSet(dict, key, value, line);
+      return dict;
+    },
     range: async (args, line) => {
       const [a, b, c] = nums(args, line, "range");
       const start = args.length > 1 ? a : 0;
       const stop = args.length > 1 ? b : a;
       const step = args.length > 2 ? c : 1;
       if (!step) throw Error(line + "행: range()의 간격은 0이 될 수 없어요.");
-      const items = [];
+      const out = [];
       for (let i = start; step > 0 ? i < stop : i > stop; i += step) {
-        items.push(i);
-        if (items.length > 100000) throw Error(line + "행: range()가 너무 커요.");
+        out.push(i);
+        if (out.length > 100000) throw Error(line + "행: range()가 너무 커요.");
       }
-      return items;
+      return out;
+    },
+    enumerate: async (args, line, kwargs) => {
+      const start = args[1] !== undefined ? number(args[1], line, "enumerate()") : kwargs.start !== undefined ? number(kwargs.start, line, "enumerate()") : 0;
+      return items(args[0], line).map((item, i) => tuple([start + i, item]));
+    },
+    zip: async (args, line) => {
+      const lists = args.map(arg => items(arg, line));
+      const length = lists.length ? Math.min(...lists.map(list => list.length)) : 0;
+      return Array.from({ length }, (_, i) => tuple(lists.map(list => list[i])));
+    },
+    sorted: async (args, line, kwargs) => sortItems(items(args[0], line), kwargs, line),
+    reversed: async (args, line) => items(args[0], line).reverse(),
+    pow: async (args, line) => number(args[0], line, "pow()") ** number(args[1], line, "pow()"),
+    hasattr: async (args, line) => { try { getAttr(args[0], String(args[1]), line); return true; } catch (error) { if (error.pyType === "AttributeError") return false; throw error; } },
+    getattr: async (args, line) => {
+      try { return getAttr(args[0], String(args[1]), line); }
+      catch (error) { if (error.pyType === "AttributeError" && args.length > 2) return args[2]; throw error; }
+    },
+    setattr: async (args, line) => {
+      if (!(args[0] instanceof PyInstance)) throw typedError("TypeError", line, "setattr()은 객체에만 쓸 수 있어요.");
+      args[0].attrs.set(String(args[1]), args[2]);
+      return null;
+    },
+    isinstance: async (args, line) => {
+      const value = args[0];
+      const kinds = args[1] instanceof PyTuple ? Array.from(args[1]) : [args[1]];
+      return kinds.some(kind => {
+        if (kind instanceof PyClass) {
+          if (!(value instanceof PyInstance)) return false;
+          for (let cls = value.cls; cls; cls = cls.base) if (cls === kind) return true;
+          return false;
+        }
+        if (kind === builtins.get("int")) return typeof value === "number" && Number.isInteger(value);
+        if (kind === builtins.get("float")) return typeof value === "number";
+        if (kind === builtins.get("str")) return typeof value === "string";
+        if (kind === builtins.get("bool")) return typeof value === "boolean";
+        if (kind === builtins.get("list")) return Array.isArray(value) && !(value instanceof PyTuple);
+        if (kind === builtins.get("tuple")) return value instanceof PyTuple;
+        if (kind === builtins.get("dict")) return value instanceof PyDict;
+        throw Error(line + "행: isinstance()의 두 번째 값은 클래스여야 해요.");
+      });
     },
     math: {
       pi: Math.PI, inf: Infinity,
@@ -494,29 +870,49 @@ async function runProgram(source, robot) {
     },
     time: { sleep },
     asyncio: { sleep },
-    rclpy: { init: async () => null, shutdown: async () => null }
+    rclpy: { init: async () => null, shutdown: async () => null, spin: async () => null, spin_once: async () => null, node: { Node: NodeClass } }
   }));
+
+  async function sortItems(list, kwargs, line) {
+    const keys = [];
+    for (const item of list) keys.push(kwargs.key ? await call(kwargs.key, [item], {}, line) : item);
+    const order = list.map((item, i) => i);
+    order.sort((a, b) => (compare("<", keys[a], keys[b], line) ? -1 : compare("<", keys[b], keys[a], line) ? 1 : 0));
+    const out = order.map(i => list[i]);
+    return kwFlag(kwargs, "reverse") ? out.reverse() : out;
+  }
 
   const globals = { vars: new Map(), parent: null };
   const lookup = (scope, name, line) => {
     for (let current = scope; current; current = current.parent) if (current.vars.has(name)) return current.vars.get(name);
     if (builtins.has(name)) return builtins.get(name);
-    throw Error(line + "행: '" + name + "'이(가) 정의되지 않았어요.");
+    throw typedError("NameError", line, "'" + name + "'이(가) 정의되지 않았어요.");
+  };
+  const setVar = (scope, name, value) => {
+    if (scope.globalNames && scope.globalNames.has(name)) globals.vars.set(name, value);
+    else scope.vars.set(name, value);
   };
 
   function binary(op, a, b, line) {
     if (op === "+") {
       if (typeof a === "number" && typeof b === "number") return a + b;
       if (typeof a === "string" && typeof b === "string") return a + b;
-      if (Array.isArray(a) && Array.isArray(b)) return a.concat(b);
-      throw Error(line + "행: " + formatValue(a, true) + "와(과) " + formatValue(b, true) + "는 더할 수 없어요. 문자열과 숫자를 합치려면 str()을 써 주세요.");
+      if (Array.isArray(a) && Array.isArray(b)) {
+        if ((a instanceof PyTuple) !== (b instanceof PyTuple)) throw typedError("TypeError", line, "리스트와 튜플은 더할 수 없어요.");
+        const joined = Array.from(a).concat(Array.from(b));
+        return a instanceof PyTuple ? tuple(joined) : joined;
+      }
+      throw typedError("TypeError", line, formatValue(a, true) + "와(과) " + formatValue(b, true) + "는 더할 수 없어요. 문자열과 숫자를 합치려면 str()을 써 주세요.");
     }
     if (op === "*" && (typeof a === "string" || Array.isArray(a)) && Number.isInteger(b)) {
-      return typeof a === "string" ? a.repeat(Math.max(0, b)) : Array.from({ length: Math.max(0, b) }, () => a).flat();
+      if (typeof a === "string") return a.repeat(Math.max(0, b));
+      const repeated = Array.from({ length: Math.max(0, b) }, () => Array.from(a)).flat();
+      return a instanceof PyTuple ? tuple(repeated) : repeated;
     }
+    if (op === "%" && typeof a === "string") return percentFormat(a, b, line);
     number(a, line, "'" + op + "' 연산");
     number(b, line, "'" + op + "' 연산");
-    if ((op === "/" || op === "//" || op === "%") && b === 0) throw Error(line + "행: 0으로 나눌 수 없어요.");
+    if ((op === "/" || op === "//" || op === "%") && b === 0) throw typedError("ZeroDivisionError", line, "0으로 나눌 수 없어요.");
     switch (op) {
       case "-": return a - b;
       case "*": return a * b;
@@ -535,35 +931,216 @@ async function runProgram(source, robot) {
       case "is": return a === b;
       case "is not": return a !== b;
       case "in": case "not in": {
-        if (!Array.isArray(b) && typeof b !== "string") throw Error(line + "행: 'in' 오른쪽에는 리스트나 문자열이 필요해요.");
-        const found = Array.isArray(b) ? b.some(item => sameValue(item, a)) : b.includes(a);
+        let found;
+        if (b instanceof PyDict) found = b.map.has(dictKey(a, line));
+        else if (Array.isArray(b)) found = b.some(item => sameValue(item, a));
+        else if (typeof b === "string") found = b.includes(a);
+        else throw typedError("TypeError", line, "'in' 오른쪽에는 리스트, 튜플, 문자열, 딕셔너리가 필요해요.");
         return op === "in" ? found : !found;
       }
     }
-    if (!((typeof a === "number" && typeof b === "number") || (typeof a === "string" && typeof b === "string"))) {
-      throw Error(line + "행: " + formatValue(a, true) + "와(과) " + formatValue(b, true) + "는 크기를 비교할 수 없어요.");
+    if (Array.isArray(a) && Array.isArray(b)) {
+      for (let i = 0; i < Math.min(a.length, b.length); i++) {
+        if (sameValue(a[i], b[i])) continue;
+        return compare(op, a[i], b[i], line);
+      }
+      return compare(op, a.length, b.length, line);
+    }
+    const kind = value => (typeof value === "boolean" ? "number" : typeof value);
+    if (!((kind(a) === "number" && kind(b) === "number") || (typeof a === "string" && typeof b === "string"))) {
+      throw typedError("TypeError", line, formatValue(a, true) + "와(과) " + formatValue(b, true) + "는 크기를 비교할 수 없어요.");
     }
     return op === "<" ? a < b : op === ">" ? a > b : op === "<=" ? a <= b : a >= b;
   }
 
-  function listIndex(list, index, line) {
-    if (!Number.isInteger(index)) throw Error(line + "행: 리스트 번호는 정수여야 해요.");
-    const at = index < 0 ? list.length + index : index;
-    if (at < 0 || at >= list.length) throw Error(line + "행: " + index + "번 칸은 없어요. (길이 " + list.length + ")");
+  function seqIndex(seq, index, line) {
+    if (typeof index === "boolean") index = Number(index);
+    if (!Number.isInteger(index)) throw typedError("TypeError", line, "번호는 정수여야 해요.");
+    const at = index < 0 ? seq.length + index : index;
+    if (at < 0 || at >= seq.length) throw typedError("IndexError", line, index + "번 칸은 없어요. (길이 " + seq.length + ")");
     return at;
+  }
+
+  function sliceOf(seq, start, stop, step, line) {
+    const length = seq.length;
+    const by = step === null ? 1 : number(step, line, "슬라이스 간격");
+    if (!Number.isInteger(by) || by === 0) throw Error(line + "행: 슬라이스 간격은 0이 아닌 정수여야 해요.");
+    const clamp = (value, fallback) => {
+      if (value === null) return fallback;
+      let at = number(value, line, "슬라이스 번호");
+      if (!Number.isInteger(at)) throw Error(line + "행: 슬라이스 번호는 정수여야 해요.");
+      if (at < 0) at += length;
+      return by > 0 ? Math.min(Math.max(at, 0), length) : Math.min(Math.max(at, -1), length - 1);
+    };
+    const from = clamp(start, by > 0 ? 0 : length - 1);
+    const to = clamp(stop, by > 0 ? length : -1);
+    const picked = [];
+    for (let i = from; by > 0 ? i < to : i > to; i += by) picked.push(seq[i]);
+    if (typeof seq === "string") return picked.join("");
+    return seq instanceof PyTuple ? tuple(picked) : picked;
+  }
+
+  function classLookup(cls, name) {
+    for (let current = cls; current; current = current.base) if (current.attrs.has(name)) return { value: current.attrs.get(name) };
+    return null;
+  }
+  const isCallable = value => typeof value === "function" || Boolean(value && value.def) || value instanceof PyClass;
+  const bind = (fn, self) => async (args, line, kwargs) => call(fn, [self, ...args], kwargs || {}, line);
+
+  function methodOf(target, name, line) {
+    if (typeof target === "string") {
+      const text = target;
+      const methods = {
+        upper: async () => text.toUpperCase(),
+        lower: async () => text.toLowerCase(),
+        strip: async () => text.trim(),
+        split: async args => (args.length && args[0] !== null ? text.split(String(args[0])) : text.trim().split(/\s+/).filter(Boolean)),
+        join: async (args, at) => items(args[0], at).map(item => {
+          if (typeof item !== "string") throw Error(at + "행: join()에는 문자열만 넣을 수 있어요.");
+          return item;
+        }).join(text),
+        replace: async args => text.split(String(args[0])).join(String(args[1])),
+        startswith: async args => text.startsWith(String(args[0])),
+        endswith: async args => text.endsWith(String(args[0])),
+        find: async args => text.indexOf(String(args[0])),
+        count: async args => text.split(String(args[0])).length - 1,
+        format: async (args, at, kwargs) => formatString(text, args, kwargs || {}, at)
+      };
+      return methods[name];
+    }
+    if (Array.isArray(target)) {
+      const list = target;
+      const readOnly = {
+        index: async (args, at) => {
+          const found = list.findIndex(item => sameValue(item, args[0]));
+          if (found < 0) throw typedError("ValueError", at, formatValue(args[0], true) + "이(가) 목록에 없어요.");
+          return found;
+        },
+        count: async args => list.filter(item => sameValue(item, args[0])).length
+      };
+      if (readOnly[name]) return readOnly[name];
+      if (list instanceof PyTuple) return undefined;
+      const methods = {
+        append: async args => { list.push(args[0]); return null; },
+        extend: async (args, at) => { list.push(...items(args[0], at)); return null; },
+        insert: async (args, at) => {
+          let index = number(args[0], at, "insert()");
+          if (index < 0) index = Math.max(0, list.length + index);
+          list.splice(Math.min(index, list.length), 0, args[1]);
+          return null;
+        },
+        pop: async (args, at) => {
+          if (!list.length) throw typedError("IndexError", at, "빈 리스트에서는 pop()할 수 없어요.");
+          return list.splice(seqIndex(list, args.length ? args[0] : -1, at), 1)[0];
+        },
+        remove: async (args, at) => {
+          const found = list.findIndex(item => sameValue(item, args[0]));
+          if (found < 0) throw typedError("ValueError", at, formatValue(args[0], true) + "이(가) 리스트에 없어요.");
+          list.splice(found, 1);
+          return null;
+        },
+        clear: async () => { list.length = 0; return null; },
+        copy: async () => list.slice(),
+        reverse: async () => { list.reverse(); return null; },
+        sort: async (args, at, kwargs) => { const sortedItems = await sortItems(list, kwargs || {}, at); list.splice(0, list.length, ...sortedItems); return null; }
+      };
+      return methods[name];
+    }
+    if (target instanceof PyDict) {
+      const dict = target;
+      const methods = {
+        keys: async () => Array.from(dict.map.values(), ([key]) => key),
+        values: async () => Array.from(dict.map.values(), ([, value]) => value),
+        items: async () => Array.from(dict.map.values(), ([key, value]) => tuple([key, value])),
+        get: async (args, at) => {
+          const entry = dict.map.get(dictKey(args[0], at));
+          return entry ? entry[1] : args.length > 1 ? args[1] : null;
+        },
+        pop: async (args, at) => {
+          const key = dictKey(args[0], at);
+          const entry = dict.map.get(key);
+          if (!entry) {
+            if (args.length > 1) return args[1];
+            throw Error(at + "행: 딕셔너리에 " + formatValue(args[0], true) + " 키가 없어요.");
+          }
+          dict.map.delete(key);
+          return entry[1];
+        },
+        setdefault: async (args, at) => {
+          const entry = dict.map.get(dictKey(args[0], at));
+          if (entry) return entry[1];
+          const value = args.length > 1 ? args[1] : null;
+          dictSet(dict, args[0], value, at);
+          return value;
+        },
+        update: async (args, at, kwargs) => {
+          if (args[0] instanceof PyDict) for (const [key, value] of args[0].map.values()) dictSet(dict, key, value, at);
+          for (const [key, value] of Object.entries(kwargs || {})) dictSet(dict, key, value, at);
+          return null;
+        },
+        clear: async () => { dict.map.clear(); return null; },
+        copy: async () => { const copy = new PyDict(); for (const [key, entry] of dict.map) copy.map.set(key, entry.slice()); return copy; }
+      };
+      return methods[name];
+    }
+    return undefined;
+  }
+
+  function getAttr(target, name, line) {
+    if (target instanceof PyInstance) {
+      if (target.attrs.has(name)) return target.attrs.get(name);
+      const found = classLookup(target.cls, name);
+      if (found) return isCallable(found.value) && !(found.value instanceof PyClass) ? bind(found.value, target) : found.value;
+      throw typedError("AttributeError", line, target.cls.name + " 객체에는 '" + name + "' 속성이 없어요.");
+    }
+    if (target instanceof PyClass) {
+      const found = classLookup(target, name);
+      if (found) return found.value;
+      throw typedError("AttributeError", line, target.name + " 클래스에는 '" + name + "'이(가) 없어요.");
+    }
+    if (target instanceof SuperProxy) {
+      const found = classLookup(target.cls, name);
+      if (found) return isCallable(found.value) ? bind(found.value, target.self) : found.value;
+      throw Error(line + "행: 부모 클래스에 '" + name + "'이(가) 없어요.");
+    }
+    const method = methodOf(target, name, line);
+    if (method) return method;
+    if (isPlainObject(target) && Object.prototype.hasOwnProperty.call(target, name)) return target[name];
+    throw typedError("AttributeError", line, formatValue(target, true) + "에는 '" + name + "'이(가) 없어요.");
   }
 
   async function call(fn, args, kwargs, line) {
     if (typeof fn === "function") return fn(args, line, kwargs);
+    if (fn instanceof PyClass) {
+      const instance = new PyInstance(fn);
+      const init = classLookup(fn, "__init__");
+      if (init) await call(init.value, [instance, ...args], kwargs, line);
+      else if (args.length) throw Error(line + "행: " + fn.name + "()는 값을 받지 않아요. __init__을 만들어 주세요.");
+      return instance;
+    }
     if (fn && fn.def) {
-      if (++callDepth > CALL_DEPTH_LIMIT) throw Error(line + "행: 함수 호출이 너무 깊어요.");
-      const scope = { vars: new Map(), parent: globals };
+      if (++callDepth > CALL_DEPTH_LIMIT) { callDepth--; throw fatalError(line + "행: 함수 호출이 너무 깊어요."); }
+      const parent = fn.closure.isClass ? fn.closure.parent : fn.closure;
+      const scope = { vars: new Map(), parent, globalNames: new Set() };
+      if (fn.owner) { scope.vars.set("__class__", fn.owner); scope.vars.set("__self__", args[0]); }
+      let next = 0;
+      const used = new Set();
       fn.def.params.forEach((param, i) => {
-        if (i < args.length) scope.vars.set(param.name, args[i]);
-        else if (Object.prototype.hasOwnProperty.call(kwargs, param.name)) scope.vars.set(param.name, kwargs[param.name]);
-        else if (fn.defaults[i] !== undefined) scope.vars.set(param.name, fn.defaults[i]);
-        else throw Error(line + "행: " + fn.def.name + "()에 '" + param.name + "' 값이 필요해요.");
+        if (param.kind === "star") { scope.vars.set(param.name, tuple(args.slice(next))); next = args.length; return; }
+        if (param.kind === "dstar") return;
+        if (next < args.length) { scope.vars.set(param.name, args[next++]); return; }
+        if (Object.prototype.hasOwnProperty.call(kwargs, param.name)) { scope.vars.set(param.name, kwargs[param.name]); used.add(param.name); return; }
+        if (fn.defaults[i] !== undefined) { scope.vars.set(param.name, fn.defaults[i]); return; }
+        throw typedError("TypeError", line, fn.def.name + "()에 '" + param.name + "' 값이 필요해요.");
       });
+      if (next < args.length) throw typedError("TypeError", line, fn.def.name + "()에 값이 너무 많아요.");
+      const extra = Object.keys(kwargs).filter(key => !used.has(key));
+      const dstar = fn.def.params.find(param => param.kind === "dstar");
+      if (dstar) {
+        const rest = new PyDict();
+        extra.forEach(key => dictSet(rest, key, kwargs[key], line));
+        scope.vars.set(dstar.name, rest);
+      } else if (extra.length) throw typedError("TypeError", line, fn.def.name + "()에는 '" + extra[0] + "'이라는 매개변수가 없어요.");
       try { await execBlock(fn.def.body, scope); return null; }
       catch (signal) {
         if (signal instanceof ReturnSignal) return signal.value;
@@ -571,17 +1148,22 @@ async function runProgram(source, robot) {
         throw signal;
       } finally { callDepth--; }
     }
-    throw Error(line + "행: 호출할 수 없는 값이에요.");
+    throw Error(line + "행: " + formatValue(fn, true) + "은(는) 호출할 수 없는 값이에요.");
   }
 
   async function evaluate(node, scope) {
     switch (node.type) {
       case "Const": return node.value;
       case "Name": return lookup(scope, node.name, node.line);
-      case "List": {
-        const items = [];
-        for (const item of node.items) items.push(await evaluate(item, scope));
-        return items;
+      case "List": case "Tuple": {
+        const out = [];
+        for (const item of node.items) out.push(await evaluate(item, scope));
+        return node.type === "Tuple" ? tuple(out) : out;
+      }
+      case "Dict": {
+        const dict = new PyDict();
+        for (let i = 0; i < node.keys.length; i++) dictSet(dict, await evaluate(node.keys[i], scope), await evaluate(node.values[i], scope), node.line);
+        return dict;
       }
       case "Concat": {
         let text = "";
@@ -589,11 +1171,7 @@ async function runProgram(source, robot) {
         return text;
       }
       case "Format": {
-        const value = await evaluate(node.expr, scope);
-        const fixed = node.spec.match(/\.(\d+)f$/);
-        if (fixed && typeof value === "number") return value.toFixed(Number(fixed[1]));
-        if (/d$/.test(node.spec) && typeof value === "number") return String(Math.trunc(value));
-        return formatValue(value);
+        return applySpec(await evaluate(node.expr, scope), node.spec);
       }
       case "Ternary": return truthy(await evaluate(node.test, scope)) ? evaluate(node.body, scope) : evaluate(node.orelse, scope);
       case "Or": { const left = await evaluate(node.left, scope); return truthy(left) ? left : evaluate(node.right, scope); }
@@ -616,24 +1194,63 @@ async function runProgram(source, robot) {
       case "Index": {
         const target = await evaluate(node.target, scope);
         const index = await evaluate(node.index, scope);
-        if (Array.isArray(target)) return target[listIndex(target, index, node.line)];
-        if (typeof target === "string") return target[listIndex(target, index, node.line)];
-        throw Error(node.line + "행: 리스트나 문자열에만 [번호]를 쓸 수 있어요.");
+        if (target instanceof PyDict) return dictGet(target, index, node.line);
+        if (Array.isArray(target) || typeof target === "string") return target[seqIndex(target, index, node.line)];
+        throw Error(node.line + "행: 리스트, 튜플, 문자열, 딕셔너리에만 [ ]를 쓸 수 있어요.");
       }
-      case "Attr": {
+      case "Slice": {
         const target = await evaluate(node.target, scope);
-        if (Array.isArray(target)) {
-          if (node.name === "append") return async args => { target.push(args[0]); return null; };
-          if (node.name === "pop") return async (args, line) => target.splice(listIndex(target, args.length ? args[0] : -1, line), 1)[0];
-        }
-        if (target && typeof target === "object" && !Array.isArray(target) && Object.prototype.hasOwnProperty.call(target, node.name)) return target[node.name];
-        throw Error(node.line + "행: " + formatValue(target, true) + "에는 '" + node.name + "'이(가) 없어요.");
+        if (!Array.isArray(target) && typeof target !== "string") throw Error(node.line + "행: 슬라이스는 리스트, 튜플, 문자열에만 쓸 수 있어요.");
+        const part = async value => (value ? evaluate(value, scope) : null);
+        return sliceOf(target, await part(node.lower), await part(node.upper), await part(node.step), node.line);
+      }
+      case "Attr": return getAttr(await evaluate(node.target, scope), node.name, node.line);
+      case "Lambda": {
+        const defaults = [];
+        for (const param of node.params) defaults.push(param.fallback ? await evaluate(param.fallback, scope) : undefined);
+        return { def: { name: "lambda", params: node.params, body: [{ type: "Return", value: node.body, line: node.line }] }, defaults, closure: scope };
+      }
+      case "ListComp": case "DictComp": {
+        const line = node.line || (node.element && node.element.line) || 0;
+        const inner = { vars: new Map(), parent: scope };
+        const out = node.type === "ListComp" ? [] : new PyDict();
+        const walk = async depth => {
+          if (depth === node.clauses.length) {
+            tick(line);
+            if (node.type === "ListComp") out.push(await evaluate(node.element, inner));
+            else dictSet(out, await evaluate(node.key, inner), await evaluate(node.value, inner), line);
+            return;
+          }
+          const clause = node.clauses[depth];
+          const target = clause.targets.length === 1 ? { type: "Name", name: clause.targets[0] } : { type: "Tuple", items: clause.targets.map(name => ({ type: "Name", name })) };
+          for (const item of items(await evaluate(clause.iter, inner), line)) {
+            await assign(target, item, inner, line);
+            let keep = true;
+            for (const condition of clause.conditions) if (!truthy(await evaluate(condition, inner))) { keep = false; break; }
+            if (keep) await walk(depth + 1);
+          }
+        };
+        await walk(0);
+        return out;
       }
       case "Call": {
+        if (node.func.type === "Name" && node.func.name === "super" && !node.args.length) {
+          const owner = lookup(scope, "__class__", node.line);
+          const self = lookup(scope, "__self__", node.line);
+          if (!(owner instanceof PyClass)) throw Error(node.line + "행: super()는 클래스 메서드 안에서만 쓸 수 있어요.");
+          return new SuperProxy(owner.base, self);
+        }
         const fn = await evaluate(node.func, scope);
         const args = [];
-        for (const arg of node.args) args.push(await evaluate(arg, scope));
         const kwargs = {};
+        for (const arg of node.args) {
+          if (arg.type === "Star") args.push(...items(await evaluate(arg.value, scope), node.line));
+          else if (arg.type === "DStar") {
+            const dict = await evaluate(arg.value, scope);
+            if (!(dict instanceof PyDict)) throw typedError("TypeError", node.line, "** 다음에는 딕셔너리가 필요해요.");
+            for (const [key, value] of dict.map.values()) kwargs[String(key)] = value;
+          } else args.push(await evaluate(arg, scope));
+        }
         for (const [key, value] of Object.entries(node.kwargs)) kwargs[key] = await evaluate(value, scope);
         return call(fn, args, kwargs, node.line);
       }
@@ -642,10 +1259,24 @@ async function runProgram(source, robot) {
   }
 
   async function assign(target, value, scope, line) {
-    if (target.type === "Name") { scope.vars.set(target.name, value); return; }
-    const list = await evaluate(target.target, scope);
-    if (!Array.isArray(list)) throw Error(line + "행: 리스트 칸에만 값을 넣을 수 있어요.");
-    list[listIndex(list, await evaluate(target.index, scope), line)] = value;
+    if (target.type === "Name") { setVar(scope, target.name, value); return; }
+    if (target.type === "Tuple" || target.type === "List") {
+      const values = items(value, line);
+      if (values.length !== target.items.length) throw Error(line + "행: 값 " + values.length + "개를 변수 " + target.items.length + "개에 나눠 담을 수 없어요.");
+      for (let i = 0; i < values.length; i++) await assign(target.items[i], values[i], scope, line);
+      return;
+    }
+    if (target.type === "Attr") {
+      const owner = await evaluate(target.target, scope);
+      if (owner instanceof PyInstance || owner instanceof PyClass) { owner.attrs.set(target.name, value); return; }
+      throw Error(line + "행: " + formatValue(owner, true) + "에는 속성을 넣을 수 없어요.");
+    }
+    const container = await evaluate(target.target, scope);
+    const key = await evaluate(target.index, scope);
+    if (container instanceof PyDict) { dictSet(container, key, value, line); return; }
+    if (container instanceof PyTuple) throw Error(line + "행: 튜플은 만든 뒤에 바꿀 수 없어요. 리스트를 써 주세요.");
+    if (!Array.isArray(container)) throw Error(line + "행: 리스트나 딕셔너리 칸에만 값을 넣을 수 있어요.");
+    container[seqIndex(container, key, line)] = value;
   }
 
   async function runLoopBody(body, scope) {
@@ -666,17 +1297,27 @@ async function runProgram(source, robot) {
     tick(node.line);
     switch (node.type) {
       case "Pass": return;
+      case "Global":
+        if (scope.globalNames) node.names.forEach(name => scope.globalNames.add(name));
+        return;
       case "Expr": {
-        const call = node.expr;
-        loudScan = call.type === "Call" && call.func.type === "Attr" && call.func.name === "scan";
-        try { await evaluate(node.expr, scope); }
+        const expr = node.expr;
+        loudScan = expr.type === "Call" && expr.func.type === "Attr" && expr.func.name === "scan";
+        try { await evaluate(expr, scope); }
         finally { loudScan = false; }
         return;
       }
-      case "Assign": await assign(node.target, await evaluate(node.value, scope), scope, node.line); return;
+      case "Assign": {
+        const value = await evaluate(node.value, scope);
+        for (const target of node.targets) await assign(target, value, scope, node.line);
+        return;
+      }
       case "AugAssign": {
         const current = await evaluate(node.target, scope);
-        await assign(node.target, binary(node.op, current, await evaluate(node.value, scope), node.line), scope, node.line);
+        let next = await evaluate(node.value, scope);
+        if (node.op === "+" && Array.isArray(current) && !(current instanceof PyTuple)) { current.push(...items(next, node.line)); next = current; }
+        else next = binary(node.op, current, next, node.line);
+        await assign(node.target, next, scope, node.line);
         return;
       }
       case "If": await execBlock(truthy(await evaluate(node.test, scope)) ? node.body : node.orelse, scope); return;
@@ -687,22 +1328,93 @@ async function runProgram(source, robot) {
         }
         return;
       case "For": {
-        const iterable = await evaluate(node.iter, scope);
-        if (!Array.isArray(iterable) && typeof iterable !== "string") throw Error(node.line + "행: for 문에는 리스트, 문자열, range()가 필요해요.");
-        for (const item of Array.from(iterable)) {
+        const iterable = items(await evaluate(node.iter, scope), node.line);
+        const target = node.targets.length === 1 ? { type: "Name", name: node.targets[0] } : { type: "Tuple", items: node.targets.map(name => ({ type: "Name", name })) };
+        for (const item of iterable) {
           tick(node.line);
-          scope.vars.set(node.name, item);
+          await assign(target, item, scope, node.line);
           if (!(await runLoopBody(node.body, scope))) break;
         }
         return;
       }
+      case "Try": {
+        let failed = false;
+        try {
+          try { await execBlock(node.body, scope); }
+          catch (error) {
+            const instance = toPyException(error);
+            if (!instance) throw error;
+            failed = true;
+            let matched = null;
+            for (const handler of node.handlers) {
+              if (!handler.kind) { matched = handler; break; }
+              const kinds = await evaluate(handler.kind, scope);
+              const list = kinds instanceof PyTuple ? Array.from(kinds) : [kinds];
+              if (list.some(kind => !(kind instanceof PyClass))) throw typedError("TypeError", handler.line, "except 다음에는 예외 클래스가 필요해요.");
+              if (list.some(kind => { for (let cls = instance.cls; cls; cls = cls.base) if (cls === kind) return true; return false; })) { matched = handler; break; }
+            }
+            if (!matched) throw error;
+            if (matched.name) setVar(scope, matched.name, instance);
+            handling.push(instance);
+            try { await execBlock(matched.body, scope); }
+            finally { handling.pop(); }
+          }
+          if (!failed) await execBlock(node.orelse, scope);
+        } finally {
+          if (node.final.length) await execBlock(node.final, scope);
+        }
+        return;
+      }
+      case "Raise": {
+        if (!node.value) {
+          if (!handling.length) throw typedError("RuntimeError", node.line, "다시 던질 예외가 없어요.");
+          throw new RaiseSignal(handling[handling.length - 1], node.line);
+        }
+        let value = await evaluate(node.value, scope);
+        if (value instanceof PyClass) value = await call(value, [], {}, node.line);
+        if (!(value instanceof PyInstance) || !isException(value.cls)) throw typedError("TypeError", node.line, "raise 다음에는 예외 클래스나 예외 객체가 필요해요.");
+        throw new RaiseSignal(value, node.line);
+      }
+      case "Assert":
+        if (!truthy(await evaluate(node.test, scope))) {
+          throw new RaiseSignal(makeException("AssertionError", node.message ? formatValue(await evaluate(node.message, scope)) : undefined), node.line);
+        }
+        return;
+      case "Del":
+        for (const target of node.targets) {
+          if (target.type === "Name") {
+            const owner = scope.globalNames && scope.globalNames.has(target.name) ? globals : scope;
+            if (!owner.vars.delete(target.name)) throw typedError("NameError", node.line, "'" + target.name + "'이(가) 정의되지 않았어요.");
+          } else if (target.type === "Attr") {
+            const owner = await evaluate(target.target, scope);
+            if (!((owner instanceof PyInstance || owner instanceof PyClass) && owner.attrs.delete(target.name))) throw typedError("AttributeError", node.line, "'" + target.name + "' 속성이 없어요.");
+          } else {
+            const container = await evaluate(target.target, scope);
+            const key = await evaluate(target.index, scope);
+            if (container instanceof PyDict) {
+              if (!container.map.delete(dictKey(key, node.line))) throw typedError("KeyError", node.line, "딕셔너리에 " + formatValue(key, true) + " 키가 없어요.");
+            } else if (Array.isArray(container) && !(container instanceof PyTuple)) container.splice(seqIndex(container, key, node.line), 1);
+            else throw typedError("TypeError", node.line, "리스트나 딕셔너리 칸만 지울 수 있어요.");
+          }
+        }
+        return;
       case "Break": throw new BreakSignal();
       case "Continue": throw new ContinueSignal();
       case "Return": throw new ReturnSignal(node.value ? await evaluate(node.value, scope) : null);
       case "Def": {
         const defaults = [];
         for (const param of node.params) defaults.push(param.fallback ? await evaluate(param.fallback, scope) : undefined);
-        scope.vars.set(node.name, { def: node, defaults });
+        setVar(scope, node.name, { def: node, defaults, closure: scope });
+        return;
+      }
+      case "Class": {
+        const base = node.base ? await evaluate(node.base, scope) : null;
+        if (base !== null && !(base instanceof PyClass)) throw Error(node.line + "행: 부모 클래스 자리에는 클래스가 필요해요.");
+        const classScope = { vars: new Map(), parent: scope, isClass: true };
+        await execBlock(node.body, classScope);
+        const cls = new PyClass(node.name, base, classScope.vars);
+        for (const value of classScope.vars.values()) if (value && value.def) value.owner = cls;
+        setVar(scope, node.name, cls);
         return;
       }
     }
@@ -712,6 +1424,10 @@ async function runProgram(source, robot) {
   catch (signal) {
     if (signal instanceof BreakSignal || signal instanceof ContinueSignal) throw Error("break/continue는 반복문 안에서만 쓸 수 있어요.");
     if (signal instanceof ReturnSignal) return;
+    if (signal instanceof RaiseSignal) {
+      const message = formatValue(signal.instance);
+      throw Error(signal.line + "행: " + signal.instance.cls.name + (message ? ": " + message : ""));
+    }
     throw signal;
   }
 }
