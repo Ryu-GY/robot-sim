@@ -254,12 +254,10 @@ async function initializeAuth() {
   } else if (params.has("login")) {
     log("로그인했습니다. 실행 기록을 제출할 수 있습니다.", "ok");
     if (currentUser && !currentUser.nicknameConfigured) openMypage(true);
-  } else if (location.hash === "#mypage" && currentUser) {
-    openMypage(false, false);
-  } else if (location.hash === "#mypage" || location.hash === "#admin") {
+  } else if (currentPage() !== "home") {
     routeFromLocation();
   }
-  if (params.has("auth") || params.has("login")) history.replaceState(history.state, "", location.pathname + location.hash);
+  if (params.has("auth") || params.has("login")) history.replaceState(history.state, "", location.pathname);
 }
 
 loginButton.addEventListener("click", async function () {
@@ -270,7 +268,7 @@ loginButton.addEventListener("click", async function () {
     loginButton.textContent = "로그인";
     loginButton.removeAttribute("title");
     profileButton.title = "마이페이지";
-    history.replaceState({ page: "home" }, "", location.pathname + location.search);
+    history.replaceState({ page: "home" }, "", location.pathname);
     routeFromLocation();
     await refreshLeaderboard();
   } catch (_) { log("로그아웃을 완료하지 못했습니다.", "error"); }
@@ -278,7 +276,7 @@ loginButton.addEventListener("click", async function () {
 
 async function openMypage(setup = false, navigate = true) {
   if (!currentUser) { loginDialog.showModal(); return; }
-  if (navigate && location.hash !== "#mypage") history.pushState({ page: "mypage", fromPage: true }, "", location.pathname + location.search + "#mypage");
+  if (navigate && currentPage() !== "mypage") history.pushState({ page: "mypage", fromPage: true }, "", location.pathname);
   simulatorPage.hidden = true;
   adminPage.hidden = true;
   mypagePage.hidden = false;
@@ -288,13 +286,23 @@ async function openMypage(setup = false, navigate = true) {
   await Promise.all([loadProfile(), loadMypageHistory()]);
 }
 
+// Pages live in history.state only, so the address bar always stays at the site root.
+function currentPage() {
+  const page = history.state && history.state.page;
+  return page === "mypage" || page === "admin" ? page : "home";
+}
+// Old bookmarks such as /#mypage still open the page once, then the hash is dropped.
+if (location.hash === "#mypage" || location.hash === "#admin") history.replaceState({ page: location.hash.slice(1) }, "", location.pathname + location.search);
+else if (location.hash) history.replaceState(history.state, "", location.pathname + location.search);
+
 function routeFromLocation() {
-  if (location.hash === "#admin") {
+  const page = currentPage();
+  if (page === "admin") {
     if (currentUser?.isAdmin) { simulatorPage.hidden = true; mypagePage.hidden = true; adminPage.hidden = false; loadAdminOverview(); }
-    else { history.replaceState({ page: "home" }, "", location.pathname + location.search); simulatorPage.hidden = false; mypagePage.hidden = true; adminPage.hidden = true; if (!currentUser) loginDialog.showModal(); }
-  } else if (location.hash === "#mypage") {
+    else { history.replaceState({ page: "home" }, "", location.pathname); simulatorPage.hidden = false; mypagePage.hidden = true; adminPage.hidden = true; if (!currentUser) loginDialog.showModal(); }
+  } else if (page === "mypage") {
     if (currentUser) openMypage(false, false);
-    else { history.replaceState({ page: "home" }, "", location.pathname + location.search); simulatorPage.hidden = false; mypagePage.hidden = true; adminPage.hidden = true; loginDialog.showModal(); }
+    else { history.replaceState({ page: "home" }, "", location.pathname); simulatorPage.hidden = false; mypagePage.hidden = true; adminPage.hidden = true; loginDialog.showModal(); }
   } else {
     simulatorPage.hidden = false;
     mypagePage.hidden = true;
@@ -347,8 +355,8 @@ async function loadMypageHistory() {
 }
 
 profileButton.addEventListener("click", () => openMypage());
-document.getElementById("adminLink").addEventListener("click", () => { history.pushState({ page: "admin", fromPage: true }, "", location.pathname + location.search + "#admin"); routeFromLocation(); });
-document.getElementById("adminBack").addEventListener("click", () => { history.replaceState({ page: "mypage" }, "", location.pathname + location.search + "#mypage"); routeFromLocation(); });
+document.getElementById("adminLink").addEventListener("click", () => { history.pushState({ page: "admin", fromPage: true }, "", location.pathname); routeFromLocation(); });
+document.getElementById("adminBack").addEventListener("click", () => { history.replaceState({ page: "mypage" }, "", location.pathname); routeFromLocation(); });
 
 const adminStatus = document.getElementById("adminStatus");
 const adminAccounts = document.getElementById("adminAccounts");

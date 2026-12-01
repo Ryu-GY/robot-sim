@@ -34,17 +34,22 @@ function readJson(req) {
   });
 }
 
-function rateLimited(req) {
+function clientAddress(req) {
+  return String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
+}
+
+// Fixed one-minute window per key. Keys are a signed-in user ID where possible, because
+// X-Forwarded-For can be forged by anyone who calls the Render URL directly.
+function rateLimited(key, limit) {
   const now = Date.now();
-  const address = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown").split(",")[0].trim();
-  const bucket = rateBuckets.get(address);
+  const bucket = rateBuckets.get(key);
   if (!bucket || now - bucket.startedAt >= 60000) {
-    rateBuckets.set(address, { startedAt: now, count: 1 });
-    for (const [key, value] of rateBuckets) if (now - value.startedAt >= 60000) rateBuckets.delete(key);
+    rateBuckets.set(key, { startedAt: now, count: 1 });
+    if (rateBuckets.size > 5000) for (const [k, value] of rateBuckets) if (now - value.startedAt >= 60000) rateBuckets.delete(k);
     return false;
   }
   bucket.count += 1;
-  return bucket.count > 10;
+  return bucket.count > limit;
 }
 
 function normalizeLanguage(value) {
@@ -59,10 +64,25 @@ function integerInRange(value, name, min, max) {
   return number;
 }
 
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
+const ALLOWED_ORIGINS = new Set([SITE_ORIGIN].concat(IS_PRODUCTION ? [] : ["http://localhost:8000", "http://localhost:3001"]));
 function allowedOrigin(req) {
   const origin = String(req.headers.origin || "");
-  return origin === SITE_ORIGIN || origin === "http://localhost:8000" || origin === "http://localhost:3001" ? origin : "";
+  return ALLOWED_ORIGINS.has(origin) ? origin : "";
 }
+// CSRF guard: browsers always send Origin on POST/PUT/DELETE, so a state change must come from our own site.
+function trustedWrite(req) {
+  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return true;
+  if (allowedOrigin(req)) return true;
+  const fetchSite = String(req.headers["sec-fetch-site"] || "");
+  return !req.headers.origin && fetchSite === "same-origin";
+}
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Cross-Origin-Resource-Policy": "same-site"
+};
 
 function send(req, res, status, payload, extraHeaders = {}) {
   const origin = allowedOrigin(req);
@@ -72,6 +92,7 @@ function send(req, res, status, payload, extraHeaders = {}) {
     "Access-Control-Allow-Headers": "Content-Type",
     "Cache-Control": "no-store",
     Vary: "Origin",
+    ...SECURITY_HEADERS,
     ...extraHeaders
   };
   if (origin) {
@@ -83,7 +104,7 @@ function send(req, res, status, payload, extraHeaders = {}) {
 }
 
 function redirect(res, location, cookies = []) {
-  res.writeHead(302, { Location: location, "Cache-Control": "no-store", "Set-Cookie": cookies });
+  res.writeHead(302, { Location: location, "Cache-Control": "no-store", "Set-Cookie": cookies, ...SECURITY_HEADERS });
   res.end();
 }
 
@@ -225,6 +246,10 @@ async function handleAuth(req, res, url) {
   const startMatch = url.pathname.match(/^\/api\/auth\/(github|google|kakao)$/);
   if (req.method === "GET" && startMatch) {
     const provider = startMatch[1];
+    if (rateLimited("auth:" + clientAddress(req), 20)) {
+      redirect(res, SITE_ORIGIN + "/?auth=failed");
+      return true;
+    }
     if (!authEnabled(provider)) {
       redirect(res, SITE_ORIGIN + "/?auth=unconfigured&provider=" + provider);
       return true;
@@ -248,6 +273,7 @@ async function handleAuth(req, res, url) {
     try {
       const accessToken = await exchangeCode(provider, url.searchParams.get("code"));
       const profile = await loadProviderProfile(provider, accessToken);
+      profile.login = String(profile.login).replace(/[ -<>]/g, "").trim().slice(0, 39) || (provider + " user");
       const account = { id: provider + ":" + String(profile.id), provider, login: profile.login };
       await pool.query("DELETE FROM withdrawn_accounts WHERE user_id = $1", [account.id]);
       await saveAccount(account);
@@ -275,6 +301,10 @@ async function handler(req, res) {
     return;
   }
 
+  if (!trustedWrite(req)) {
+    send(req, res, 403, { ok: false, error: "허용되지 않은 출처의 요청입니다." });
+    return;
+  }
   const url = new URL(req.url, "http://localhost");
   if (await handleAuth(req, res, url)) return;
   if (req.method === "GET" && url.pathname === "/api/health") {
@@ -286,6 +316,10 @@ async function handler(req, res) {
   const user = sessionUser(req);
   if (user && await accountWithdrawn(user.id)) {
     send(req, res, 401, { ok: false, error: "이 계정은 탈퇴 처리되었습니다. 다시 이용하려면 로그인해 주세요." }, { "Set-Cookie": cookieHeader(SESSION_COOKIE, "", 0) });
+    return;
+  }
+  if (user && req.method !== "GET" && rateLimited("write:" + user.id, 30)) {
+    send(req, res, 429, { ok: false, error: "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요." });
     return;
   }
   if (url.pathname.startsWith("/api/admin/")) {
@@ -396,7 +430,7 @@ async function handler(req, res) {
   }
 
   if (req.method === "POST" && url.pathname === "/api/runs") {
-    if (rateLimited(req)) {
+    if (rateLimited("runs:" + user.id, 10)) {
       send(req, res, 429, { ok: false, error: "Too many submissions. Try again in a minute." });
       return;
     }
