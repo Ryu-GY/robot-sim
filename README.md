@@ -73,6 +73,15 @@ The simulator draws a small walking tin-can robot from a transparent sprite atla
 
 ![Metallic battery goal marker matching the robot palette](assets/battery-goal.png)
 
+## AI coaching tips
+
+After three failed runs in a row (an error, a run that ends away from the battery, or the 60-second limit), the page asks the API for a short coaching tip and shows it above the code editor. A success resets the streak, and the same code is not analyzed twice.
+
+- `POST /api/hint` (`hint.js`) sends the code or blocks, the run log, the stopping position, and the wall layout to Claude (`claude-opus-5-5`, low effort, server-side refusal fallback enabled). The prompt asks for the likely cause and a direction to fix it in Korean, without handing over a full solution.
+- Set `ANTHROPIC_API_KEY` on the Render service to turn it on. Without it, `/api/auth/me` reports `aiHints: false` and the page shows nothing.
+- Signed-in users only. Limits: 3 tips per minute and 20 per day per user, 300 per day for the whole service (in-memory, reset at UTC midnight or on restart).
+- Players' code and run logs are sent to the Anthropic API for analysis.
+
 ## Leaderboard score
 
 Only successful runs can appear on the leaderboard. The score is `max(0, round(10,000 - distance_px × 1.2 - scored_time_seconds × 10 - collisions × 1,500))`. While the robot is moving or turning, `scored_time` accumulates elapsed time multiplied by the current simulation speed. This normalizes the playback-speed control: the same route at 0.5× or 2× receives the same time component. Wait and other non-motion time remains unscaled.

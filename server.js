@@ -1,6 +1,7 @@
 const http = require("node:http");
 const crypto = require("node:crypto");
 const { Pool } = require("pg");
+const { requestHint, hintsEnabled, hintErrorStatus } = require("./hint");
 
 const PORT = Number(process.env.PORT || 3001);
 const SITE_ORIGIN = (process.env.APP_ORIGIN || "https://robot-sim-psi.vercel.app").replace(/\/$/, "");
@@ -14,15 +15,30 @@ const pool = new Pool({
   connectionTimeoutMillis: 8000
 });
 const rateBuckets = new Map();
+const HINT_DAILY_PER_USER = 20;
+const HINT_DAILY_TOTAL = 300;
+const hintUsage = { day: "", total: 0, users: new Map() };
 
-function readJson(req) {
+// Daily caps keep Claude API spend bounded; counters reset at UTC midnight or on restart.
+function takeHintQuota(userId) {
+  const day = new Date().toISOString().slice(0, 10);
+  if (hintUsage.day !== day) { hintUsage.day = day; hintUsage.total = 0; hintUsage.users.clear(); }
+  const used = hintUsage.users.get(userId) || 0;
+  if (used >= HINT_DAILY_PER_USER) return "오늘 받을 수 있는 AI 조언을 모두 썼어요. 내일 다시 시도해 주세요.";
+  if (hintUsage.total >= HINT_DAILY_TOTAL) return "오늘은 AI 조언 요청이 많아 잠시 멈췄어요. 내일 다시 시도해 주세요.";
+  hintUsage.users.set(userId, used + 1);
+  hintUsage.total += 1;
+  return null;
+}
+
+function readJson(req, limit = 16384) {
   return new Promise(function (resolve, reject) {
     const chunks = [];
     let size = 0;
     let oversized = false;
     req.on("data", function (chunk) {
       size += chunk.length;
-      if (size > 16384) { oversized = true; return; }
+      if (size > limit) { oversized = true; return; }
       chunks.push(chunk);
     });
     req.on("end", function () {
@@ -240,7 +256,7 @@ async function handleAuth(req, res, url) {
       return true;
     }
     if (user) await saveAccount(user);
-    send(req, res, 200, { enabledProviders: enabledProviders(), authenticated: Boolean(user), user: user ? { login: user.login, provider: user.provider, isAdmin: isAdmin(user) } : null });
+    send(req, res, 200, { enabledProviders: enabledProviders(), authenticated: Boolean(user), aiHints: hintsEnabled(), user: user ? { login: user.login, provider: user.provider, isAdmin: isAdmin(user) } : null });
     return true;
   }
   const startMatch = url.pathname.match(/^\/api\/auth\/(github|google|kakao)$/);
@@ -396,6 +412,35 @@ async function handler(req, res) {
     await pool.query("INSERT INTO user_profiles (user_id, nickname, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (user_id) DO UPDATE SET nickname = EXCLUDED.nickname, updated_at = NOW()", [user.id, nickname]);
     await pool.query("UPDATE runs SET player_name = $2 WHERE user_id = $1", [user.id, nickname]);
     send(req, res, 200, { ok: true, nickname, provider: user.provider });
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/hint") {
+    if (!user) {
+      send(req, res, 401, { ok: false, error: "로그인하면 AI 조언을 받을 수 있어요." });
+      return;
+    }
+    if (!hintsEnabled()) {
+      send(req, res, 503, { ok: false, error: "AI 조언이 아직 설정되지 않았어요." });
+      return;
+    }
+    if (rateLimited("hint:" + user.id, 3)) {
+      send(req, res, 429, { ok: false, error: "AI 조언은 1분에 3번까지 받을 수 있어요." });
+      return;
+    }
+    const body = await readJson(req, 65536);
+    const quotaError = takeHintQuota(user.id);
+    if (quotaError) {
+      send(req, res, 429, { ok: false, error: quotaError });
+      return;
+    }
+    try {
+      send(req, res, 200, { ok: true, tip: await requestHint(body) });
+    } catch (error) {
+      const mapped = hintErrorStatus(error);
+      if (!mapped) throw error;
+      if (mapped.status >= 500) console.error("AI hint failed:", error.message);
+      send(req, res, mapped.status, { ok: false, error: mapped.message });
+    }
     return;
   }
   if (url.pathname === "/api/runs" && ["GET", "POST"].includes(req.method)) {

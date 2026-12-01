@@ -101,10 +101,10 @@ function command(msg){const reply=(result,error)=>s.worker&&s.worker.postMessage
  s.motionStartPose=s.walkBlendFrom&&s.walkBlendAge<.14?s.walkBlendFrom:{angle:s.a,column:0};s.walkBlendFrom=null;s.walkBlendAge=0;s.walkTime=0;s.motionAge=0;s.motion={kind:msg.name==="turn"?"turn":"move",left:Math.abs(v),dir:Math.sign(v),done:r=>reply(r,r&&r.error)}
 }
 function onMessage(e){const m=e.data;if(m.type==="log"){log(m.message);return}if(m.type==="command"){try{command(m)}catch(err){s.worker&&s.worker.postMessage({type:"result",id:m.id,error:err.message})}return}if(m.type==="done"){finish("done");return}if(m.type==="error")finish("error",m.message)}
-function finish(kind,error){clearTimeout(s.watchdog);if(s.worker)s.worker.terminate();s.worker=null;s.running=false;if(kind==="error"){status("오류 발생","error");log(error||"코드 실행 오류","error")}else{if(Math.hypot(s.x-GOAL.x,s.y-GOAL.y)<GOAL.r+R)s.reached=true;status(s.reached?"목표 도착":"실행 완료",s.reached?"ok":"");log(s.reached?"미션 성공 · 목표에 도착했습니다.":"코드 실행이 끝났습니다.",s.reached?"ok":"")}buttons();metrics()}
+function finish(kind,error){afterRunPending=true;clearTimeout(s.watchdog);if(s.worker)s.worker.terminate();s.worker=null;s.running=false;if(kind==="error"){status("오류 발생","error");log(error||"코드 실행 오류","error")}else{if(Math.hypot(s.x-GOAL.x,s.y-GOAL.y)<GOAL.r+R)s.reached=true;status(s.reached?"목표 도착":"실행 완료",s.reached?"ok":"");log(s.reached?"미션 성공 · 목표에 도착했습니다.":"코드 실행이 끝났습니다.",s.reached?"ok":"")}buttons();metrics();if(afterRunPending){afterRunPending=false;afterRun(kind==="error"?"error":"done",error)}}
 function stop(){clearTimeout(s.watchdog);if(s.motion){s.walkBlendFrom={angle:s.a,column:walkColumn()};s.walkBlendAge=0}s.motion=null;s.walkTime=0;s.motionAge=0;s.motionStartPose=null;if(s.worker)s.worker.terminate();s.worker=null;s.running=false;status("중지됨");buttons();log("실행을 중지했습니다.","error")}
 function getBlockCommands(){return Array.from($("blocksWorkspace").querySelectorAll(".block-piece")).map(block=>{const name=block.dataset.name;const input=block.querySelector("input");const direction=block.querySelector("[data-direction]");if(["else","end","untilGoal"].includes(name))return{name};if(name==="ifNear")return{name,value:Number(input.value),sensor:Number(block.querySelector("[data-sensor]").value)};if(name==="repeat")return{name,value:Number(input.value)};let value=name==="scan"?undefined:name==="log"?input.value:Number(input.value);if(direction)value*=Number(direction.value);if(name==="wait")value*=1000;return{name:name,value:value}})}
-function run(){if(s.running)return;const language=$("language").value;const source=$("code").value.trim();const blocks=language==="blocks"?getBlockCommands():undefined;if(language!=="blocks"&&!source){log("실행할 코드를 입력하거나 '예제 불러오기'를 눌러 주세요.","error");return}if(language==="blocks"&&!blocks.length){log("작업 공간에 블록을 놓거나 '예제 불러오기'를 눌러 주세요.","error");return}s.language=language;s.running=true;status("실행 중","running");buttons();log(LANGUAGE_INFO[language].label+" 코드 실행을 시작합니다.");try{s.worker=new Worker("./control-worker.js");s.worker.onmessage=onMessage;s.worker.onerror=e=>finish("error",e.message);s.worker.postMessage({type:"run",language:language,code:source,blocks:blocks});s.watchdog=setTimeout(()=>{if(s.running){stop();log("60초 제한으로 자동 중지했습니다.","error")}},60000)}catch(e){finish("error",e.message)}}
+function run(){if(s.running)return;const language=$("language").value;const source=$("code").value.trim();const blocks=language==="blocks"?getBlockCommands():undefined;if(language!=="blocks"&&!source){log("실행할 코드를 입력하거나 '예제 불러오기'를 눌러 주세요.","error");return}if(language==="blocks"&&!blocks.length){log("작업 공간에 블록을 놓거나 '예제 불러오기'를 눌러 주세요.","error");return}s.language=language;s.running=true;status("실행 중","running");buttons();log(LANGUAGE_INFO[language].label+" 코드 실행을 시작합니다.");try{s.worker=new Worker("./control-worker.js");s.worker.onmessage=onMessage;s.worker.onerror=e=>finish("error",e.message);s.worker.postMessage({type:"run",language:language,code:source,blocks:blocks});s.watchdog=setTimeout(()=>{if(s.running){stop();log("60초 제한으로 자동 중지했습니다.","error");afterRun("timeout")}},60000)}catch(e){finish("error",e.message)}}
 function reset(){if(s.running)stop();Object.assign(s,{x:START.x,y:START.y,a:0,trail:[{x:START.x,y:START.y}],scan:[],distance:0,time:0,scoredTime:0,walkTime:0,motionAge:0,motionStartPose:null,walkBlendFrom:null,walkBlendAge:0,hits:0,reached:false,motion:null});status("대기 중");metrics();draw();log("시뮬레이터를 초기화했습니다.")}
 function tick(t){if(!s.last)s.last=t;const dt=Math.min((t-s.last)/1000,.05);s.last=t;if(s.walkBlendFrom&&!s.motion){s.walkBlendAge+=dt;if(s.walkBlendAge>=.14)s.walkBlendFrom=null}if(s.running){s.time+=dt;s.scoredTime+=dt*(s.motion?s.speed:1);if(s.motion){s.walkTime+=dt*s.speed;s.motionAge+=dt}const m=s.motion;if(m){if(m.kind==="move"){const d=Math.min(m.left,125*s.speed*dt),a=s.a*Math.PI/180,x=s.x+Math.cos(a)*d*m.dir,y=s.y+Math.sin(a)*d*m.dir;if(collide(x,y)){s.hits++;metrics();log("충돌 감지 · 이동 중단","error");finishMotion({error:"Collision detected."})}else{s.x=x;s.y=y;s.distance+=d;m.left-=d;const p=s.trail[s.trail.length-1];if(Math.hypot(p.x-x,p.y-y)>4)s.trail.push({x:x,y:y});if(m.left<=.01)finishMotion({ok:true})}}else{const d=Math.min(m.left,110*s.speed*dt);s.a=(s.a+d*m.dir+360)%360;m.left-=d;if(m.left<=.01)finishMotion({ok:true})}}
  if(!s.reached&&Math.hypot(s.x-GOAL.x,s.y-GOAL.y)<GOAL.r+R){s.reached=true;log("목표 지점에 도착했습니다.","ok")}metrics()}draw();requestAnimationFrame(tick)}
@@ -173,7 +173,7 @@ blocksWorkspace.addEventListener("dragover",event=>{event.preventDefault();clear
 blocksWorkspace.addEventListener("dragleave",event=>{if(!blocksWorkspace.contains(event.relatedTarget)){clearDropMarkers();const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint)hint.classList.remove("drag-over")}});
 blocksWorkspace.addEventListener("drop",event=>{event.preventDefault();const location=dropTarget(event);const name=event.dataTransfer.getData("text/plain");if(draggedBlock){if(location.target){if(location.before)blocksWorkspace.insertBefore(draggedBlock,location.target);else blocksWorkspace.insertBefore(draggedBlock,location.target.nextElementSibling)}else blocksWorkspace.insertBefore(draggedBlock,location.before||null)}else if(name.startsWith("new:")){addBlock(name.slice(4),undefined,location.before)}clearDropMarkers();const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint)hint.classList.remove("drag-over");updateBlockHint()});
 function loadExample(){const language=languageSelect.value;if(language==="blocks"){blocksWorkspace.querySelectorAll(".block-piece").forEach(block=>block.remove());blocksInitialized=true;[[ "forward",130 ],[ "turn",-90 ],[ "forward",335 ],[ "turn",90 ],[ "forward",580 ]].forEach(([name,value])=>addBlock(name,value));return}codeEditor.value=EXAMPLES[language]||EXAMPLES.ros2;codeDrafts[language]=codeEditor.value;lines()}
-function updateEditorLanguage(){if(s.language&&s.language!=="blocks")codeDrafts[s.language]=codeEditor.value;const next=languageSelect.value;s.language=next;const info=LANGUAGE_INFO[next];$("filename").textContent=info.file;$("editorStatus").textContent="READY";document.querySelector(".editor .sub").textContent="로봇 동작을 코드로 작성하세요";const isBlocks=next==="blocks";blocksPanel.hidden=!isBlocks;editRow.hidden=isBlocks;if(!isBlocks){codeEditor.value=codeDrafts[next]||"";lines()}const prefixes={python:"",ros2:"await "};const methods=["forward(px)","turn(deg)","scan()","wait(ms)","setSpeed(x)","at_goal()"];document.querySelectorAll(".apirow code").forEach((code,index)=>{code.textContent=isBlocks?["이동 블록 · 거리(px)","회전 블록 · 각도(deg)","만약 블록 · 센서 거리 조건","대기 블록 · 시간(초)","속도 블록 · 배율(x)","반복 블록 · 끝 블록까지"][index]:(prefixes[next]||"")+"robot."+methods[index]});document.querySelector(".tip").innerHTML="<b>TIP</b>"+(next==="blocks"?"'만약'·'반복' 블록은 '끝' 블록까지를 한 묶음으로 실행합니다.":"변수·if·for·while·함수·클래스·딕셔너리·try 같은 기본 Python 문법을 쓸 수 있어요. scan()은 [왼쪽, 왼쪽 앞, 앞, 오른쪽 앞, 오른쪽] 거리를 돌려줘요."+(next==="ros2"?" await는 붙여도 되고 빼도 돼요.":""))}
+function updateEditorLanguage(){if(s.language&&s.language!=="blocks")codeDrafts[s.language]=codeEditor.value;const next=languageSelect.value;s.language=next;const info=LANGUAGE_INFO[next];$("filename").textContent=info.file;$("editorStatus").textContent="READY";document.querySelector(".editor .sub").textContent="로봇 동작을 코드로 작성하세요";const isBlocks=next==="blocks";blocksPanel.hidden=!isBlocks;editRow.hidden=isBlocks;if(!isBlocks){codeEditor.value=codeDrafts[next]||"";lines()}const prefixes={python:"",ros2:"await "};const methods=["forward(px)","turn(deg)","scan()","wait(ms)","setSpeed(x)","at_goal()"];document.querySelectorAll(".apirow code").forEach((code,index)=>{code.textContent=isBlocks?["이동 블록 · 거리(px)","회전 블록 · 각도(deg)","만약 블록 · 센서 거리 조건","대기 블록 · 시간(초)","속도 블록 · 배율(x)","반복 블록 · 끝 블록까지"][index]:(prefixes[next]||"")+"robot."+methods[index]})}
 languageSelect.addEventListener("change",updateEditorLanguage);
 $("clearBlocks").addEventListener("click",()=>{blocksWorkspace.querySelectorAll(".block-piece").forEach(block=>block.remove());updateBlockHint()});
 $("run").onclick=run;$("stop").onclick=stop;$("reset").onclick=reset;$("example").onclick=()=>{loadExample();log("예제 코드를 불러왔습니다.")};$("clear").onclick=()=>{$("output").innerHTML='<div class="log muted"><time>--:--</time><span>로그를 지웠습니다.</span></div>'};
@@ -227,6 +227,7 @@ async function initializeAuth() {
     const response = await fetch(API_BASE + "/auth/me", { credentials: "same-origin" });
     const data = await response.json();
     updateProviderOptions(data.enabledProviders);
+    aiHintsEnabled = Boolean(data.aiHints);
     currentUser = data.authenticated ? data.user : null;
     document.getElementById("adminLink").hidden = !currentUser?.isAdmin;
     if (currentUser) {
@@ -638,3 +639,82 @@ $("reset").addEventListener("click", function () {
 submitButton.addEventListener("click", submitRunRecord);
 $("lbRefresh").addEventListener("click", refreshLeaderboard);
 initializeAuth();
+
+
+// ---- AI coaching: after 3 failed runs in a row, ask Claude why the last run failed ----
+let afterRunPending = false;
+let aiHintsEnabled = false;
+let failStreak = 0;
+let lastHintKey = "";
+const aiHint = document.getElementById("aiHint");
+const aiHintBody = document.getElementById("aiHintBody");
+const aiHintMeta = document.getElementById("aiHintMeta");
+const aiHintLogin = document.getElementById("aiHintLogin");
+document.getElementById("aiHintClose").addEventListener("click", () => { aiHint.hidden = true; });
+aiHintLogin.addEventListener("click", () => loginDialog.showModal());
+
+function showAiHint(state, text, meta = "") {
+  aiHint.hidden = false;
+  aiHint.dataset.state = state;
+  aiHintBody.textContent = text;
+  aiHintMeta.textContent = meta;
+  aiHintLogin.hidden = state !== "login";
+}
+
+function runSignature() {
+  return s.language + "|" + (s.language === "blocks" ? JSON.stringify(getBlockCommands()) : $("code").value);
+}
+
+function afterRun(kind, error) {
+  if (kind === "done" && s.reached) {
+    failStreak = 0;
+    lastHintKey = "";
+    aiHint.hidden = true;
+    return;
+  }
+  failStreak += 1;
+  if (failStreak < 3) return;
+  const key = runSignature();
+  if (key === lastHintKey) return;
+  lastHintKey = key;
+  requestAiHint(kind === "done" ? "incomplete" : kind, error);
+}
+
+async function requestAiHint(kind, error) {
+  if (!currentUser) {
+    showAiHint("login", failStreak + "번 연속으로 목표에 닿지 못했어요. 로그인하면 AI가 실패 원인과 고칠 방법을 알려 줘요.");
+    lastHintKey = "";
+    return;
+  }
+  if (!aiHintsEnabled) return;
+  showAiHint("loading", "AI가 마지막 실행을 살펴보고 있어요…", failStreak + "번 연속 실패");
+  const language = s.language;
+  const logs = Array.from(document.querySelectorAll("#output .log span"), span => span.textContent).slice(-30);
+  const payload = {
+    language,
+    code: language === "blocks" ? "" : $("code").value,
+    blocks: language === "blocks" ? getBlockCommands() : [],
+    failures: failStreak,
+    outcome: { kind, error: error || "", collisions: s.hits, distancePx: Math.round(s.distance), seconds: Math.round(s.time * 10) / 10, logs },
+    scene: {
+      start: START,
+      goal: GOAL,
+      robot: { x: Math.round(s.x), y: Math.round(s.y), angle: Math.round(((s.a % 360) + 360) % 360) },
+      walls: OB.map(wall => ({ x: wall.x, y: wall.y, w: wall.w, h: wall.h }))
+    }
+  };
+  try {
+    const response = await fetch(API_BASE + "/hint", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "AI 조언을 받지 못했어요.");
+    showAiHint("tip", data.tip, failStreak + "번 연속 실패 · Claude가 코드와 실행 결과를 분석했어요");
+  } catch (requestError) {
+    lastHintKey = "";
+    showAiHint("error", requestError.message || "AI 조언을 받지 못했어요.");
+  }
+}
