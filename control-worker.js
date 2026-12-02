@@ -639,8 +639,9 @@ function isPlainObject(value) {
   return proto !== null && Object.getPrototypeOf(proto) === null;
 }
 
-async function runProgram(source, robot, language) {
+async function runProgram(source, robot, language, lab) {
   const ros = language === "ros2";
+  const armLab = lab === "arm";
   const program = parseProgram(source);
   if (!program.length) throw Error("실행할 코드가 없어요.");
   let steps = 0;
@@ -692,6 +693,36 @@ async function runProgram(source, robot, language) {
   };
   robotApi.set_speed = robotApi.setSpeed;
   robotApi.at_goal = robotApi.atGoal;
+  // Robot arm lab: thin wrappers; kinematics and collisions run on the page.
+  const armCall = async (name, args, line) => {
+    try { return await robot.command(name, args); }
+    catch (error) {
+      const message = error && error.message || String(error);
+      if (message === "Execution stopped") throw fatalError(message);
+      throw typedError(/충돌/.test(message) ? "RuntimeError" : "ValueError", line, message);
+    }
+  };
+  const armState = () => robot.command("arm_state", []);
+  const armApi = {
+    move_joints: async (args, line) => { await armCall("arm_move", nums(args.slice(0, 3), line, "move_joints"), line); return null; },
+    rotate: async (args, line) => { await armCall("arm_rotate", nums(args.slice(0, 2), line, "rotate"), line); return null; },
+    move_to: async (args, line, kwargs) => {
+      const angle = args.length > 2 ? args[2] : kwargs.angle !== undefined ? kwargs.angle : -90;
+      await armCall("arm_move_to", nums([args[0], args[1], angle], line, "move_to"), line);
+      return null;
+    },
+    grab: async () => Boolean(await robot.command("arm_grab", [])),
+    release: async () => Boolean(await robot.command("arm_release", [])),
+    angles: async () => tuple((await armState()).angles),
+    position: async () => tuple((await armState()).tip),
+    box_position: async () => tuple((await armState()).box),
+    target_position: async () => tuple((await armState()).target),
+    holding: async () => Boolean((await armState()).holding),
+    done: async () => Boolean((await armState()).done),
+    set_speed: async (args, line) => { await armCall("arm_speed", [number(args[0], line, "set_speed()")], line); return null; },
+    wait: async (args, line) => { await robot.wait(number(args[0], line, "wait()")); return null; },
+    log: async args => { say(args); return null; }
+  };
   const sleep = async (args, line) => { await robot.wait(number(args[0], line, "sleep()") * 1000); return null; };
   const logOut = async args => { say(args); return null; };
   const logger = { info: logOut, warn: logOut, warning: logOut, error: logOut, debug: logOut };
@@ -1019,7 +1050,7 @@ async function runProgram(source, robot, language) {
           sensor_msgs: { msg: { LaserScan } },
           nav_msgs: { msg: { Odometry } }
         }
-      : { robot: robotApi })
+      : armLab ? { arm: armApi } : { robot: robotApi })
   }));
 
   async function sortItems(list, kwargs, line) {
@@ -1035,6 +1066,8 @@ async function runProgram(source, robot, language) {
   const lookup = (scope, name, line) => {
     for (let current = scope; current; current = current.parent) if (current.vars.has(name)) return current.vars.get(name);
     if (builtins.has(name)) return builtins.get(name);
+    if (armLab && name === "robot") throw typedError("NameError", line, "로봇팔 실험에서는 robot 대신 arm을 써요. 예: arm.move_to(x, y), arm.grab()");
+    if (!armLab && name === "arm") throw typedError("NameError", line, "arm은 로봇팔 실험에서 쓰는 명령이에요. 주행 로봇은 robot.forward()처럼 써 주세요.");
     if (ros && name === "robot") throw typedError("NameError", line, "ROS 2 모드에서는 robot 대신 /cmd_vel 토픽에 Twist를 보내서 움직여요. '예제 불러오기'로 구조를 확인해 보세요.");
     if (!ros && ["rclpy", "Node", "Twist", "LaserScan", "Odometry"].includes(name)) throw typedError("NameError", line, "'" + name + "'은(는) ROS 2 모드에서 쓸 수 있어요. Python 모드에서는 robot.forward() 같은 명령을 써 주세요.");
     throw typedError("NameError", line, "'" + name + "'이(가) 정의되지 않았어요.");
@@ -1691,6 +1724,7 @@ onmessage = event => {
     atGoal: () => ask("goal", []),
     pose: () => ask("pose", []),
     drive: (v, w, seconds) => ask("drive", [v, w, seconds]),
+    command: (name, args) => ask(name, args),
     setSpeed: speed => ask("speed", [speed]),
     wait: milliseconds => {
       const value = Math.max(0, Number(milliseconds) || 0);
@@ -1702,7 +1736,7 @@ onmessage = event => {
   try {
     const execution = message.language === "blocks"
       ? executeOperations(parseBlocks(message.blocks), robot)
-      : runProgram(String(message.code || ""), robot, message.language);
+      : runProgram(String(message.code || ""), robot, message.language, message.lab);
     Promise.resolve(execution).then(() => {
       active = false;
       postMessage({ type: "done" });

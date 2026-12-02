@@ -28,11 +28,30 @@ The Render free web service can spin down when idle. The free Postgres database 
 
 ## Pages
 
-- **Lab home** (default): a hero with a start button and one card per lab. The driving robot is playable; robot arm, line tracer, and maze explorer cards are placeholders marked 준비 중.
-- **Driving robot**: the existing simulator, opened from the start button or its card.
+- **Lab home** (default): a hero with a start button and one card per lab. The driving robot and the robot arm are playable; line tracer and maze explorer cards are placeholders marked 준비 중.
+- **Driving robot**: the original simulator, opened from the start button or its card.
+- **Robot arm**: a 3-joint arm lab (`arm.js`), opened from its card.
 - **My page** and **admin**, from the header.
 
 Pages switch through `history.state`, so the address bar always stays at `/`; reloading returns to the lab home.
+
+## Robot arm lab
+
+A side view of a planar arm with three revolute joints (shoulder 200 px, elbow 170 px, wrist 60 px) and a gripper, written in Python. The mission is to pick up the box on the left, lift it over the wall in the middle, and set it down inside the target zone on the right. **새로 배치** moves the box and the zone.
+
+Coordinates are in px with the origin on the floor below the base and y pointing up; the shoulder pivot sits at (0, 40).
+
+| Arm API | Result |
+|---|---|
+| `arm.move_to(x, y, angle=-90)` | Moves the gripper tip to (x, y) with inverse kinematics (elbow-up pose); `angle` is the tool direction in degrees, -90 = pointing down |
+| `arm.move_joints(j1, j2, j3)` | Absolute joint angles in degrees; j1 is measured from the +x axis, j2 and j3 relative to the previous link. Limits: j1 0–180, j2 and j3 -160–160 |
+| `arm.rotate(joint, deg)` | Turns one joint (1–3) by `deg` |
+| `arm.grab()` / `arm.release()` | Close the gripper (returns `True` if the box was within 22 px of the tip) / open it and let the box drop |
+| `arm.box_position()` / `arm.target_position()` / `arm.position()` / `arm.angles()` | Box center, target zone center, gripper tip, and joint angles as tuples |
+| `arm.done()` / `arm.holding()` | Whether the box rests in the target zone / is in the gripper |
+| `arm.set_speed(x)` / `arm.wait(ms)` / `arm.log(...)` | Speed 0.25–2×, pause, run log |
+
+Joints move together with an eased motion. Touching the floor or the wall stops the move and counts a collision (`RuntimeError`); an unreachable point or out-of-range angle raises `ValueError`, so both can be handled with `try`/`except`. Leaderboard records and AI tips are driving-robot only for now.
 
 ## Robot control languages
 

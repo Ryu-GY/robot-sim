@@ -308,21 +308,24 @@ async function openMypage(setup = false, navigate = true) {
 // Pages live in history.state only, so the address bar always stays at the site root.
 function currentPage() {
   const page = history.state && history.state.page;
-  return ["mypage", "admin", "drive"].includes(page) ? page : "home";
+  return ["mypage", "admin", "drive", "arm"].includes(page) ? page : "home";
 }
 const landingPage = document.getElementById("landingPage");
+const armPage = document.getElementById("armPage");
 // Show exactly one page; "home" is the lab landing page, "drive" the driving simulator.
 function showPage(name) {
   landingPage.hidden = name !== "home";
   simulatorPage.hidden = name !== "drive";
   mypagePage.hidden = name !== "mypage";
   adminPage.hidden = name !== "admin";
+  armPage.hidden = name !== "arm";
   if (name === "drive") requestAnimationFrame(resize);
+  if (name === "arm" && window.armLab) window.armLab.show();
 }
 function openLab(lab) {
-  if (lab !== "drive") return;
-  if (currentPage() !== "drive") history.pushState({ page: "drive" }, "", location.pathname);
-  showPage("drive");
+  if (lab !== "drive" && lab !== "arm") return;
+  if (currentPage() !== lab) history.pushState({ page: lab }, "", location.pathname);
+  showPage(lab);
   scrollTo(0, 0);
 }
 document.querySelector("[data-scroll-labs]").addEventListener("click", () => document.getElementById("labs").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));

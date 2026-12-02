@@ -14,6 +14,10 @@
       "use": "@vercel/static"
     },
     {
+      "src": "arm.js",
+      "use": "@vercel/static"
+    },
+    {
       "src": "assets/robot-walk-cycle.png",
       "use": "@vercel/static"
     },
