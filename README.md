@@ -37,7 +37,7 @@ Pages switch through `history.state`, so the address bar always stays at `/`; re
 
 ## Robot arm lab
 
-A side view of a planar arm with three revolute joints (shoulder 200 px, elbow 170 px, wrist 60 px) and a gripper, written in Python. The mission is to pick up the box on the left, lift it over the wall in the middle, and set it down inside the target zone on the right. **새로 배치** moves the box and the zone.
+A side view of a planar arm with three revolute joints (shoulder 200 px, elbow 170 px, wrist 60 px) and a gripper, programmed in Python, ROS 2, or blocks. The mission is to pick up the box on the left, lift it over the wall in the middle, and set it down inside the target zone on the right. **새로 배치** moves the box and the zone.
 
 Coordinates are in px with the origin on the floor below the base and y pointing up; the shoulder pivot sits at (0, 40).
 
@@ -51,7 +51,20 @@ Coordinates are in px with the origin on the floor below the base and y pointing
 | `arm.done()` / `arm.holding()` | Whether the box rests in the target zone / is in the gripper |
 | `arm.set_speed(x)` / `arm.wait(ms)` / `arm.log(...)` | Speed 0.25–2×, pause, run log |
 
-Joints move together with an eased motion. Touching the floor or the wall stops the move and counts a collision (`RuntimeError`); an unreachable point or out-of-range angle raises `ValueError`, so both can be handled with `try`/`except`. Leaderboard records and AI tips are driving-robot only for now.
+Joints move together with an eased motion. Touching the floor or the wall stops the move and counts a collision (`RuntimeError`); an unreachable point or out-of-range angle raises `ValueError`, so both can be handled with `try`/`except`.
+
+| Arm ROS 2 API | Result |
+|---|---|
+| `create_publisher(Float64MultiArray, "/arm/joint_commands", 10)` | `data=[j1, j2, j3]` in radians; the joints follow at the arm's joint speed (a position controller, as in ros2_control). Blocked moves count one collision per contact without ending the run |
+| `create_publisher(Bool, "/arm/gripper", 10)` | `Bool(data=True)` grabs, `False` releases (waits for the box to land) |
+| `create_client(MoveTo, "/arm/move_to")` | `client.call(MoveTo.Request())` with `x`, `y`, and `angle` (radians, default -π/2) moves the tip with inverse kinematics and returns `success` and `message`; `call_async()` returns a future |
+| `create_subscription(JointState, "/joint_states", cb, 10)` | `name`, `position` (radians), `velocity` |
+| `create_subscription(Point, "/arm/box" \| "/arm/target" \| "/arm/tip", cb, 10)` | Box center, target zone center, gripper tip |
+| `rclpy.spin(node)` | Runs in 0.05 s steps and ends once the box rests in the target zone |
+
+Arm blocks: 상자 위로 (height), 목표 구역 위로 (height), 그 자리에서 높이, 좌표로 이동 (x, y), 관절 각도 (j1, j2, j3), 집기, 놓기, plus 반복/끝, 기다리기, and 로그 출력.
+
+Arm runs have their own leaderboard (`lab=arm`), scored as `max(0, round(10,000 - joint_travel_deg × 2 - seconds × 15 - collisions × 1,500))`, and the same three-failure AI tips as the driving robot, with an arm-specific prompt.
 
 ## Robot control languages
 
@@ -122,7 +135,7 @@ After three failed runs in a row (an error, a run that ends away from the batter
 
 ## Leaderboard score
 
-Only successful runs can appear on the leaderboard. The score is `max(0, round(10,000 - distance_px × 1.2 - scored_time_seconds × 10 - collisions × 1,500))`. While the robot is moving or turning, `scored_time` accumulates elapsed time multiplied by the current simulation speed. This normalizes the playback-speed control: the same route at 0.5× or 2× receives the same time component. Wait and other non-motion time remains unscaled.
+Runs are stored with a `lab` column (`drive` or `arm`); each lab has its own leaderboard and the driving robot's history shows only driving runs. Only successful runs can appear on a leaderboard. The driving robot's score is `max(0, round(10,000 - distance_px × 1.2 - scored_time_seconds × 10 - collisions × 1,500))`. While the robot is moving or turning, `scored_time` accumulates elapsed time multiplied by the current simulation speed. This normalizes the playback-speed control: the same route at 0.5× or 2× receives the same time component. Wait and other non-motion time remains unscaled.
 
 ## Theme color palettes
 

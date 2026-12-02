@@ -74,6 +74,22 @@ function normalizeLanguage(value) {
   return language;
 }
 
+const LABS = ["drive", "arm"];
+function normalizeLab(value, fallback = "drive") {
+  if (value === undefined || value === null || value === "") return fallback;
+  const lab = String(value).trim().toLowerCase();
+  if (!LABS.includes(lab)) throw new RangeError("Unsupported lab.");
+  return lab;
+}
+
+// Score per lab: the driving robot penalizes path length in px, the arm penalizes total joint travel in degrees.
+function runScore(lab, success, distance, durationMs, collisions) {
+  if (!success) return 0;
+  const seconds = durationMs / 1000;
+  if (lab === "arm") return Math.max(0, Math.round(10000 - distance * 2 - seconds * 15 - collisions * 1500));
+  return Math.max(0, Math.round(10000 - distance * 1.2 - seconds * 10 - collisions * 1500));
+}
+
 function integerInRange(value, name, min, max) {
   const number = Number(value);
   if (!Number.isInteger(number) || number < min || number > max) throw new RangeError(name + " must be an integer between " + min + " and " + max + ".");
@@ -346,7 +362,7 @@ async function handler(req, res) {
     if (req.method === "GET" && url.pathname === "/api/admin/overview") {
       const [accounts, entries] = await Promise.all([
         pool.query("SELECT a.user_id, a.provider, a.account_name, a.last_login_at, p.nickname, COUNT(r.id)::int AS run_count, (a.user_id = $1) AS is_self FROM user_accounts a LEFT JOIN user_profiles p USING (user_id) LEFT JOIN runs r USING (user_id) GROUP BY a.user_id, a.provider, a.account_name, a.last_login_at, p.nickname ORDER BY a.last_login_at DESC", [user.id]),
-        pool.query("SELECT r.id, r.user_id, a.provider, a.account_name, r.player_name, r.message, r.language, r.success, r.score, r.distance_px, r.duration_ms, r.collisions, r.created_at FROM runs r LEFT JOIN user_accounts a USING (user_id) WHERE r.success = TRUE ORDER BY r.created_at DESC LIMIT 500")
+        pool.query("SELECT r.id, r.user_id, a.provider, a.account_name, r.player_name, r.message, r.language, r.lab, r.success, r.score, r.distance_px, r.duration_ms, r.collisions, r.created_at FROM runs r LEFT JOIN user_accounts a USING (user_id) WHERE r.success = TRUE ORDER BY r.created_at DESC LIMIT 500")
       ]);
       send(req, res, 200, { ok: true, accounts: accounts.rows, entries: entries.rows });
       return;
@@ -452,12 +468,13 @@ async function handler(req, res) {
 
   if (req.method === "GET" && url.pathname === "/api/leaderboard") {
     const limit = Math.min(10, Math.max(1, Number(url.searchParams.get("limit") || 5)));
+    const lab = normalizeLab(url.searchParams.get("lab"));
     const result = await pool.query(
-      "SELECT player_name, message, language, score, distance_px, duration_ms, collisions, created_at " +
-      "FROM (SELECT DISTINCT ON (COALESCE(user_id, 'legacy:' || LOWER(player_name))) user_id, player_name, message, language, score, distance_px, duration_ms, collisions, created_at " +
-      "FROM runs WHERE success = TRUE ORDER BY COALESCE(user_id, 'legacy:' || LOWER(player_name)), score DESC, created_at ASC) best " +
+      "SELECT player_name, message, language, lab, score, distance_px, duration_ms, collisions, created_at " +
+      "FROM (SELECT DISTINCT ON (COALESCE(user_id, 'legacy:' || LOWER(player_name))) user_id, player_name, message, language, lab, score, distance_px, duration_ms, collisions, created_at " +
+      "FROM runs WHERE success = TRUE AND lab = $2 ORDER BY COALESCE(user_id, 'legacy:' || LOWER(player_name)), score DESC, created_at ASC) best " +
       "ORDER BY score DESC, created_at ASC LIMIT $1",
-      [limit]
+      [limit, lab]
     );
     send(req, res, 200, { ok: true, entries: result.rows });
     return;
@@ -465,10 +482,11 @@ async function handler(req, res) {
 
   if (req.method === "GET" && url.pathname === "/api/runs") {
     const limit = Math.min(20, Math.max(1, Number(url.searchParams.get("limit") || 5)));
+    const lab = url.searchParams.has("lab") ? normalizeLab(url.searchParams.get("lab")) : null;
     const result = await pool.query(
-      "SELECT id, player_name, language, success, score, distance_px, duration_ms, collisions, created_at " +
-      "FROM runs WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2",
-      [user.id, limit]
+      "SELECT id, player_name, language, lab, success, score, distance_px, duration_ms, collisions, created_at " +
+      "FROM runs WHERE user_id = $1 AND ($3::text IS NULL OR lab = $3) ORDER BY created_at DESC LIMIT $2",
+      [user.id, limit, lab]
     );
     send(req, res, 200, { ok: true, entries: result.rows });
     return;
@@ -488,17 +506,18 @@ async function handler(req, res) {
     const profile = await pool.query("SELECT nickname FROM user_profiles WHERE user_id = $1", [user.id]);
     const player = profile.rows[0]?.nickname || user.login;
     const language = normalizeLanguage(body.language);
+    const lab = normalizeLab(body.lab);
     const success = body.success === true;
     const distance = integerInRange(body.distancePx, "distancePx", 0, 100000);
     const duration = integerInRange(body.durationMs, "durationMs", 0, 86400000);
     const collisions = integerInRange(body.collisions, "collisions", 0, 1000);
-    const score = success ? Math.max(0, Math.round(10000 - distance * 1.2 - duration / 1000 * 10 - collisions * 1500)) : 0;
+    const score = runScore(lab, success, distance, duration, collisions);
 
     const result = await pool.query(
-      "INSERT INTO runs (user_id, player_name, message, language, success, score, distance_px, duration_ms, collisions) " +
-      "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) " +
-      "RETURNING id, player_name, message, language, success, score, distance_px, duration_ms, collisions, created_at",
-      [user.id, player, message, language, success, score, distance, duration, collisions]
+      "INSERT INTO runs (user_id, player_name, message, language, lab, success, score, distance_px, duration_ms, collisions) " +
+      "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) " +
+      "RETURNING id, player_name, message, language, lab, success, score, distance_px, duration_ms, collisions, created_at",
+      [user.id, player, message, language, lab, success, score, distance, duration, collisions]
     );
     send(req, res, 201, { ok: true, run: result.rows[0] });
     return;
@@ -532,7 +551,7 @@ async function start() {
     "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()" +
     ")"
   );
-  await pool.query("ALTER TABLE runs ADD COLUMN IF NOT EXISTS user_id TEXT, ADD COLUMN IF NOT EXISTS language VARCHAR(24) NOT NULL DEFAULT 'javascript', ADD COLUMN IF NOT EXISTS message VARCHAR(80)");
+  await pool.query("ALTER TABLE runs ADD COLUMN IF NOT EXISTS user_id TEXT, ADD COLUMN IF NOT EXISTS language VARCHAR(24) NOT NULL DEFAULT 'javascript', ADD COLUMN IF NOT EXISTS message VARCHAR(80), ADD COLUMN IF NOT EXISTS lab VARCHAR(16) NOT NULL DEFAULT 'drive'");
   await pool.query("CREATE INDEX IF NOT EXISTS runs_user_created_idx ON runs (user_id, created_at DESC)");
   await pool.query("CREATE TABLE IF NOT EXISTS user_profiles (user_id TEXT PRIMARY KEY, nickname VARCHAR(24) NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
   await pool.query("CREATE TABLE IF NOT EXISTS user_accounts (user_id TEXT PRIMARY KEY, provider VARCHAR(16) NOT NULL, account_name VARCHAR(80) NOT NULL, last_login_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");

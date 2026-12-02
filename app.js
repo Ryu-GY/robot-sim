@@ -375,7 +375,7 @@ function renderMypageHistory(entries) {
     score.textContent = Number(entry.score).toLocaleString() + "점";
     const language = document.createElement("small");
     language.className = "lb-language";
-    language.textContent = LANGUAGE_LABELS[entry.language] || entry.language || "—";
+    language.textContent = (entry.lab === "arm" ? "로봇팔 · " : "주행 · ") + (LANGUAGE_LABELS[entry.language] || entry.language || "—");
     row.append(stamp, language, result, score);
     mypageHistory.appendChild(row);
   });
@@ -577,7 +577,7 @@ async function refreshLeaderboard() {
   submitButton.hidden = !isSignedIn;
   document.getElementById("lbRefresh").hidden = false;
   try {
-    const response = await fetch(API_BASE + "/leaderboard?limit=5");
+    const response = await fetch(API_BASE + "/leaderboard?limit=5&lab=drive");
     if (!response.ok) throw new Error("API unavailable");
     const data = await response.json();
     lbStatus.textContent = "API ONLINE";
@@ -593,7 +593,7 @@ async function refreshLeaderboard() {
 async function refreshHistory() {
   if (!currentUser) return lockLeaderboard();
   try {
-    const response = await fetch(API_BASE + "/runs?limit=5");
+    const response = await fetch(API_BASE + "/runs?limit=5&lab=drive");
     if (!response.ok) throw new Error("API unavailable");
     const data = await response.json();
     renderHistory(data.entries || []);

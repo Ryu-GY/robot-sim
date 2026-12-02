@@ -791,7 +791,44 @@ async function runProgram(source, robot, language, lab) {
     const twistMsg = makeMsg("Twist", { linear: vector3(rosState.cmd.v), angular: vector3(0, 0, rosState.cmd.w) });
     return makeMsg("Odometry", { pose: makeMsg("PoseWithCovariance", { pose: poseMsg }), twist: makeMsg("TwistWithCovariance", { twist: twistMsg }) });
   };
-  const KNOWN_SUBSCRIPTIONS = { "/scan": LaserScan, "/odom": Odometry };
+  // Arm lab messages (std_msgs / sensor_msgs / geometry_msgs and a MoveTo service)
+  const Float64MultiArray = msgClass("Float64MultiArray");
+  Float64MultiArray.attrs.set("__init__", async (args, line, kwargs) => { args[0].attrs.set("data", kwargs.data !== undefined ? kwargs.data : []); return null; });
+  const BoolMsg = msgClass("Bool");
+  BoolMsg.attrs.set("__init__", async (args, line, kwargs) => { args[0].attrs.set("data", kwargs.data !== undefined ? kwargs.data : false); return null; });
+  const Point = msgClass("Point");
+  Point.attrs.set("__init__", async (args, line, kwargs) => { ["x", "y", "z"].forEach(key => args[0].attrs.set(key, kwargs[key] ?? 0)); return null; });
+  const JointState = msgClass("JointState");
+  const MoveToRequest = new PyClass("Request", null, new Map(Object.entries({
+    __init__: async (args, line, kwargs) => {
+      args[0].attrs.set("x", kwargs.x ?? 0);
+      args[0].attrs.set("y", kwargs.y ?? 0);
+      args[0].attrs.set("angle", kwargs.angle ?? -Math.PI / 2);
+      return null;
+    }
+  })));
+  const MoveTo = new PyClass("MoveTo", null, new Map([["Request", MoveToRequest]]));
+  const armRosState = { target: null };
+  const armPoint = values => makeMsg("Point", { x: values[0], y: values[1], z: 0 });
+  const KNOWN_SUBSCRIPTIONS = armLab
+    ? { "/joint_states": JointState, "/arm/box": Point, "/arm/target": Point, "/arm/tip": Point }
+    : { "/scan": LaserScan, "/odom": Odometry };
+  const ARM_PUBLISHERS = { "/arm/joint_commands": Float64MultiArray, "/arm/gripper": BoolMsg };
+  async function armPublish(topic, msg, line) {
+    if (topic === "/arm/joint_commands") {
+      if (!(msg instanceof PyInstance) || msg.cls !== Float64MultiArray) throw typedError("TypeError", line, "/arm/joint_commands에는 Float64MultiArray 메시지를 보내야 해요.");
+      const data = items(msg.attrs.get("data"), line);
+      if (data.length !== 3) throw typedError("ValueError", line, "/arm/joint_commands의 data에는 관절 각도 3개(라디안)가 필요해요.");
+      armRosState.target = data.map(value => number(value, line, "관절 각도") / Math.PI * 180);
+      rosState.published = true;
+      return;
+    }
+    if (topic === "/arm/gripper") {
+      if (!(msg instanceof PyInstance) || msg.cls !== BoolMsg) throw typedError("TypeError", line, "/arm/gripper에는 Bool 메시지를 보내야 해요.");
+      rosState.published = true;
+      await armCall(truthy(msg.attrs.get("data")) ? "arm_grab" : "arm_release", [], line);
+    }
+  }
   const NodeClass = new PyClass("Node", null, new Map(Object.entries({
     __init__: async (args, line) => {
       if (args[0] instanceof PyInstance) args[0].attrs.set("_node_name", args.length > 1 ? formatValue(args[1]) : "node");
@@ -801,12 +838,13 @@ async function runProgram(source, robot, language, lab) {
     get_logger: async () => logger,
     create_publisher: async (args, line) => {
       const topic = topicName(args[2], line);
-      if (topic === "/cmd_vel" && args[1] !== Twist) throw typedError("TypeError", line, "/cmd_vel 퍼블리셔는 Twist 타입으로 만들어야 해요.");
-      return makeMsg("Publisher", { topic, publish: async (publishArgs, at) => { publish(topic, publishArgs[0], at); return null; } });
+      if (!armLab && topic === "/cmd_vel" && args[1] !== Twist) throw typedError("TypeError", line, "/cmd_vel 퍼블리셔는 Twist 타입으로 만들어야 해요.");
+      if (armLab && ARM_PUBLISHERS[topic] && args[1] !== ARM_PUBLISHERS[topic]) throw typedError("TypeError", line, topic + " 퍼블리셔는 " + ARM_PUBLISHERS[topic].name + " 타입으로 만들어야 해요.");
+      return makeMsg("Publisher", { topic, publish: async (publishArgs, at) => { if (armLab) await armPublish(topic, publishArgs[0], at); else publish(topic, publishArgs[0], at); return null; } });
     },
     create_subscription: async (args, line) => {
       const topic = topicName(args[2], line);
-      if (!KNOWN_SUBSCRIPTIONS[topic]) throw typedError("ValueError", line, "구독할 수 있는 토픽은 /scan(LaserScan), /odom(Odometry)이에요.");
+      if (!KNOWN_SUBSCRIPTIONS[topic]) throw typedError("ValueError", line, armLab ? "구독할 수 있는 토픽은 /joint_states(JointState), /arm/box, /arm/target, /arm/tip(Point)이에요." : "구독할 수 있는 토픽은 /scan(LaserScan), /odom(Odometry)이에요.");
       if (args[1] !== KNOWN_SUBSCRIPTIONS[topic]) throw typedError("TypeError", line, topic + " 토픽은 " + KNOWN_SUBSCRIPTIONS[topic].name + " 타입으로 구독해야 해요.");
       if (!isCallable(args[3])) throw typedError("TypeError", line, "create_subscription()의 세 번째 값은 콜백 함수여야 해요.");
       const subscription = { topic, callback: args[3] };
@@ -821,10 +859,60 @@ async function runProgram(source, robot, language, lab) {
       rosState.timers.push(timer);
       return makeMsg("Timer", { cancel: async () => { timer.cancelled = true; return null; } });
     },
+    create_client: async (args, line) => {
+      if (!armLab || args[1] !== MoveTo || topicName(args[2], line) !== "/arm/move_to") throw typedError("ValueError", line, armLab ? "쓸 수 있는 서비스는 create_client(MoveTo, '/arm/move_to')예요." : "주행 로봇에는 서비스가 없어요.");
+      const callService = async (request, at) => {
+        if (!(request instanceof PyInstance) || request.cls !== MoveToRequest) throw typedError("TypeError", at, "MoveTo.Request()를 만들어서 넣어 주세요.");
+        const field = key => number(request.attrs.get(key) ?? 0, at, "MoveTo.Request." + key);
+        const response = makeMsg("Response", { success: true, message: "" });
+        try { await armCall("arm_move_to", [field("x"), field("y"), field("angle") / Math.PI * 180], at); }
+        catch (error) {
+          if (error.fatal) throw error;
+          response.attrs.set("success", false);
+          response.attrs.set("message", error.message.replace(/^\d+행: /, ""));
+        }
+        return response;
+      };
+      return makeMsg("Client", {
+        wait_for_service: async () => true,
+        service_is_ready: async () => true,
+        call: async (callArgs, at) => callService(callArgs[0], at),
+        call_async: async (callArgs, at) => {
+          const response = await callService(callArgs[0], at);
+          return makeMsg("Future", { result: async () => response, done: async () => true });
+        }
+      });
+    },
     destroy_node: async () => null
   })));
 
+  async function armRosStep(dt, line) {
+    tick(line);
+    if (rosState.subs.length) {
+      const st = await armState();
+      const messages = {
+        "/joint_states": makeMsg("JointState", { name: ["shoulder", "elbow", "wrist"], position: st.angles.map(value => value * Math.PI / 180), velocity: [0, 0, 0] }),
+        "/arm/box": armPoint(st.box),
+        "/arm/target": armPoint(st.target),
+        "/arm/tip": armPoint(st.tip)
+      };
+      for (const sub of rosState.subs.slice()) await call(sub.callback, [messages[sub.topic]], {}, line);
+    }
+    rosState.time += dt;
+    for (const timer of rosState.timers) {
+      let fired = 0;
+      while (!timer.cancelled && !rosState.shutdown && rosState.time + 1e-9 >= timer.next && fired++ < 20) {
+        timer.next += timer.period;
+        await call(timer.callback, [], {}, line);
+      }
+    }
+    if (rosState.shutdown) return;
+    if (armRosState.target) await armCall("arm_servo", armRosState.target.concat([dt]), line);
+    else await robot.wait(dt * 1000);
+  }
+
   async function rosStep(dt, line) {
+    if (armLab) return armRosStep(dt, line);
     tick(line);
     if (rosState.subs.some(sub => sub.topic === "/scan")) {
       const msg = scanMsg(await robot.sense());
@@ -860,13 +948,13 @@ async function runProgram(source, robot, language, lab) {
       let warned = false;
       while (!rosState.shutdown) {
         await rosStep(SPIN_DT, line);
-        if (await robot.atGoal()) {
-          say(["목표에 도착해서 spin을 마쳤어요."]);
+        if (armLab ? (await armState()).done : await robot.atGoal()) {
+          say([armLab ? "상자를 목표 구역에 옮겨서 spin을 마쳤어요." : "목표에 도착해서 spin을 마쳤어요."]);
           break;
         }
         if (!warned && !rosState.published && rosState.time >= 2) {
           warned = true;
-          say(["/cmd_vel에 아직 Twist 메시지가 없어요. create_publisher()와 publish()를 확인해 보세요."]);
+          say([armLab ? "아직 로봇팔에 보낸 명령이 없어요. /arm/joint_commands, /arm/gripper 퍼블리셔나 /arm/move_to 서비스를 써 보세요." : "/cmd_vel에 아직 Twist 메시지가 없어요. create_publisher()와 publish()를 확인해 보세요."]);
         }
       }
       return null;
@@ -1041,7 +1129,17 @@ async function runProgram(source, robot, language, lab) {
     },
     time: { sleep },
     asyncio: { sleep },
-    ...(ros
+    ...(ros && armLab
+      ? {
+          rclpy,
+          Node: NodeClass,
+          Float64MultiArray, Bool: BoolMsg, JointState, Point, MoveTo,
+          std_msgs: { msg: { Float64MultiArray, Bool: BoolMsg } },
+          sensor_msgs: { msg: { JointState } },
+          geometry_msgs: { msg: { Point } },
+          arm_interfaces: { srv: { MoveTo } }
+        }
+      : ros
       ? {
           rclpy,
           Node: NodeClass,
@@ -1066,6 +1164,7 @@ async function runProgram(source, robot, language, lab) {
   const lookup = (scope, name, line) => {
     for (let current = scope; current; current = current.parent) if (current.vars.has(name)) return current.vars.get(name);
     if (builtins.has(name)) return builtins.get(name);
+    if (armLab && ros && name === "arm") throw typedError("NameError", line, "ROS 2 모드에서는 arm 대신 /arm/joint_commands 토픽이나 /arm/move_to 서비스로 움직여요. '예제 불러오기'로 구조를 확인해 보세요.");
     if (armLab && name === "robot") throw typedError("NameError", line, "로봇팔 실험에서는 robot 대신 arm을 써요. 예: arm.move_to(x, y), arm.grab()");
     if (!armLab && name === "arm") throw typedError("NameError", line, "arm은 로봇팔 실험에서 쓰는 명령이에요. 주행 로봇은 robot.forward()처럼 써 주세요.");
     if (ros && name === "robot") throw typedError("NameError", line, "ROS 2 모드에서는 robot 대신 /cmd_vel 토픽에 Twist를 보내서 움직여요. '예제 불러오기'로 구조를 확인해 보세요.");
@@ -1628,7 +1727,55 @@ function parseSimpleBlock(block, at) {
 }
 
 // Blocks arrive as a flat list; "만약"/"반복" open a group and "끝" closes it.
-function parseBlocks(blocks) {
+const ARM_BLOCKS = { armAboveBox: 1, armAboveTarget: 1, armLift: 1, armMoveTo: 2, armJoints: 3, armGrab: 0, armRelease: 0 };
+
+function parseArmBlock(block, at, index) {
+  const name = block && block.name;
+  if (name === "wait" || name === "log") {
+    if (name === "log") return { name, text: String(block.value ?? ""), index };
+    const ms = Number(block.value);
+    if (!Number.isFinite(ms) || ms < 0) throw Error(at + "의 값을 숫자로 입력해 주세요.");
+    return { name, values: [ms], index };
+  }
+  if (!(name in ARM_BLOCKS)) throw Error(at + "은(는) 로봇팔에서 쓸 수 없는 블록이에요.");
+  const values = (Array.isArray(block.values) ? block.values : []).map(Number);
+  if (values.length !== ARM_BLOCKS[name] || !values.every(Number.isFinite)) throw Error(at + "의 값을 숫자로 입력해 주세요.");
+  return { name, values, index };
+}
+
+async function runArmBlock(op, robot) {
+  const v = op.values || [];
+  const state = () => robot.command("arm_state", []);
+  switch (op.name) {
+    case "armAboveBox": { const st = await state(); return robot.command("arm_move_to", [st.box[0], st.box[1] + v[0], -90]); }
+    case "armAboveTarget": { const st = await state(); return robot.command("arm_move_to", [st.target[0], 15 + v[0], -90]); }
+    case "armLift": { const st = await state(); return robot.command("arm_move_to", [st.tip[0], v[0], -90]); }
+    case "armMoveTo": return robot.command("arm_move_to", [v[0], v[1], -90]);
+    case "armJoints": return robot.command("arm_move", v);
+    case "armGrab": return robot.command("arm_grab", []);
+    case "armRelease": return robot.command("arm_release", []);
+    case "wait": return robot.wait(v[0]);
+    case "log": logArgs([op.text]); return null;
+  }
+  throw Error("지원하지 않는 블록이에요.");
+}
+
+async function executeArmOperations(operations, robot) {
+  for (const operation of operations) {
+    if (!active) throw Error("Execution stopped");
+    if (operation.name === "repeat") {
+      for (let i = 0; i < operation.count; i++) await executeArmOperations(operation.body, robot);
+      continue;
+    }
+    try { await runArmBlock(operation, robot); }
+    catch (error) {
+      if (error && error.message === "Execution stopped") throw error;
+      throw Error((operation.index + 1) + "번째 블록: " + (error && error.message || error));
+    }
+  }
+}
+
+function parseBlocks(blocks, lab) {
   if (!Array.isArray(blocks) || blocks.length === 0) throw Error("블록을 하나 이상 추가해 주세요.");
   const root = [];
   const stack = [{ node: null, list: root }];
@@ -1636,6 +1783,7 @@ function parseBlocks(blocks) {
     const at = (index + 1) + "번째 블록";
     const top = stack[stack.length - 1];
     const name = block && block.name;
+    if (lab === "arm" && (name === "ifNear" || name === "untilGoal" || name === "else")) throw Error(at + "은(는) 로봇팔에서 쓸 수 없는 블록이에요.");
     if (name === "ifNear") {
       const sensor = Number(block.sensor);
       const limit = Number(block.value);
@@ -1662,7 +1810,7 @@ function parseBlocks(blocks) {
       if (!top.node) throw Error(at + ": 짝이 되는 '만약'이나 '반복' 블록이 없는 '끝' 블록이에요.");
       stack.pop();
     } else {
-      top.list.push(parseSimpleBlock(block, at));
+      top.list.push(lab === "arm" ? parseArmBlock(block, at, index) : parseSimpleBlock(block, at));
     }
   });
   if (stack.length > 1) throw Error((stack[stack.length - 1].node.index + 1) + "번째 블록을 닫는 '끝' 블록이 필요해요.");
@@ -1735,7 +1883,7 @@ onmessage = event => {
   };
   try {
     const execution = message.language === "blocks"
-      ? executeOperations(parseBlocks(message.blocks), robot)
+      ? (message.lab === "arm" ? executeArmOperations(parseBlocks(message.blocks, "arm"), robot) : executeOperations(parseBlocks(message.blocks), robot))
       : runProgram(String(message.code || ""), robot, message.language, message.lab);
     Promise.resolve(execution).then(() => {
       active = false;

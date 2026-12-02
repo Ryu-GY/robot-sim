@@ -17,21 +17,85 @@
   const ctx = cv.getContext("2d");
   const codeEditor = $("armCode");
 
-  const EXAMPLE = [
-    "# 상자를 집어서 장애물을 넘겨 목표 구역에 내려놓기",
-    "bx, by = arm.box_position()",
-    "tx, ty = arm.target_position()",
-    "print(\"상자\", bx, by, \"목표\", tx, ty)",
-    "",
-    "arm.move_to(bx, by + 60)   # 상자 위로",
-    "arm.move_to(bx, by)        # 내려가기",
-    "arm.grab()",
-    "arm.move_to(bx, 190)       # 들어 올리기",
-    "arm.move_to(tx, 190)       # 장애물 넘기",
-    "arm.move_to(tx, by + 10)   # 내려놓을 높이",
-    "arm.release()",
-    "print(\"완료:\", arm.done())"
-  ].join("\n");
+  const EXAMPLES = {
+    python: [
+      "# 상자를 집어서 장애물을 넘겨 목표 구역에 내려놓기",
+      "bx, by = arm.box_position()",
+      "tx, ty = arm.target_position()",
+      "print(\"상자\", bx, by, \"목표\", tx, ty)",
+      "",
+      "arm.move_to(bx, by + 60)   # 상자 위로",
+      "arm.move_to(bx, by)        # 내려가기",
+      "arm.grab()",
+      "arm.move_to(bx, 190)       # 들어 올리기",
+      "arm.move_to(tx, 190)       # 장애물 넘기",
+      "arm.move_to(tx, by + 10)   # 내려놓을 높이",
+      "arm.release()",
+      "print(\"완료:\", arm.done())"
+    ].join("\n"),
+    ros2: [
+      "import rclpy",
+      "from rclpy.node import Node",
+      "from std_msgs.msg import Bool",
+      "from geometry_msgs.msg import Point",
+      "from arm_interfaces.srv import MoveTo",
+      "",
+      "",
+      "class PickAndPlace(Node):",
+      "    def __init__(self):",
+      "        super().__init__(\"pick_and_place\")",
+      "        self.gripper = self.create_publisher(Bool, \"/arm/gripper\", 10)",
+      "        self.move_cli = self.create_client(MoveTo, \"/arm/move_to\")",
+      "        self.create_subscription(Point, \"/arm/box\", self.on_box, 10)",
+      "        self.create_subscription(Point, \"/arm/target\", self.on_target, 10)",
+      "        self.create_timer(0.2, self.run_once)",
+      "        self.box = None",
+      "        self.target = None",
+      "        self.started = False",
+      "",
+      "    def on_box(self, msg):",
+      "        self.box = msg",
+      "",
+      "    def on_target(self, msg):",
+      "        self.target = msg",
+      "",
+      "    def move_to(self, x, y):",
+      "        req = MoveTo.Request()",
+      "        req.x, req.y = float(x), float(y)",
+      "        res = self.move_cli.call(req)",
+      "        if not res.success:",
+      "            self.get_logger().error(res.message)",
+      "        return res.success",
+      "",
+      "    def grip(self, close):",
+      "        self.gripper.publish(Bool(data=close))",
+      "",
+      "    def run_once(self):",
+      "        if self.started or self.box is None or self.target is None:",
+      "            return",
+      "        self.started = True",
+      "        bx, by, tx = self.box.x, self.box.y, self.target.x",
+      "        self.move_to(bx, by + 60)",
+      "        self.move_to(bx, by)",
+      "        self.grip(True)",
+      "        self.move_to(bx, 190)",
+      "        self.move_to(tx, 190)",
+      "        self.move_to(tx, by + 10)",
+      "        self.grip(False)",
+      "",
+      "",
+      "def main():",
+      "    rclpy.init()",
+      "    node = PickAndPlace()",
+      "    rclpy.spin(node)",
+      "    node.destroy_node()",
+      "    rclpy.shutdown()",
+      "",
+      "",
+      "main()"
+    ].join("\n")
+  };
+  const BLOCK_EXAMPLE = [["armAboveBox", [60]], ["armAboveBox", [0]], ["armGrab", []], ["armLift", [190]], ["armAboveTarget", [175]], ["armAboveTarget", [10]], ["armRelease", []]];
 
   const st = {
     angles: REST.slice(),
@@ -48,6 +112,11 @@
     watchdog: null,
     motion: null,
     releaseReply: null,
+    servo: null,
+    servoContact: false,
+    travel: 0,
+    language: "python",
+    latestRun: null,
     time: 0,
     last: 0
   };
@@ -164,7 +233,7 @@
     if (st.running) stop(false);
     if (newLayout) randomize();
     st.box = { x: st.boxStartX, y: BOX / 2, vy: 0, falling: false };
-    Object.assign(st, { angles: REST.slice(), holding: false, gripOpen: true, hits: 0, done: false, motion: null, releaseReply: null, time: 0 });
+    Object.assign(st, { angles: REST.slice(), holding: false, gripOpen: true, hits: 0, done: false, motion: null, servo: null, servoContact: false, travel: 0, releaseReply: null, time: 0 });
     setStatus("대기 중");
     metrics();
     draw();
@@ -244,6 +313,17 @@
         metrics();
         return;
       }
+      case "arm_servo": {
+        if (st.motion || st.servo) throw new Error("동작이 이미 실행 중이에요.");
+        const target = args.slice(0, 3).map(Number);
+        const seconds = Number(args[3]);
+        if (target.length !== 3 || !target.every(Number.isFinite) || !Number.isFinite(seconds)) throw new Error("관절 명령 값이 숫자가 아니에요.");
+        target.forEach((a, i) => {
+          if (a < LIMITS[i][0] - 0.01 || a > LIMITS[i][1] + 0.01) throw new Error((i + 1) + "번 관절은 " + LIMITS[i][0] + "°~" + LIMITS[i][1] + "° 사이여야 해요. (받은 값 " + Math.round(a) + "°)");
+        });
+        st.servo = { target, left: Math.max(0.01, Math.min(0.5, seconds)), reply: r => reply(r) };
+        return;
+      }
       case "arm_speed": {
         const v = Number(args[0]);
         if (!(v >= 0.25 && v <= 2)) throw new Error("속도는 0.25부터 2 사이여야 해요.");
@@ -284,10 +364,27 @@
         metrics();
         resolveMotion({ error: "충돌했어요. 바닥이나 장애물을 피해서 움직여 주세요." });
       } else {
+        st.travel += next.reduce((sum, a, i) => sum + Math.abs(a - st.angles[i]), 0);
         st.angles = next;
         if (m.t >= m.duration) { st.angles = m.to.slice(); resolveMotion({ ok: true }); }
       }
       metrics();
+    }
+    const sv = st.servo;
+    if (sv) {
+      const e = Math.min(sv.left, dt * st.speed);
+      sv.left -= e;
+      const maxStep = JOINT_SPEED * e;
+      const next = st.angles.map((a, i) => a + Math.max(-maxStep, Math.min(maxStep, sv.target[i] - a)));
+      if (poseCollides(next)) {
+        if (!st.servoContact) { st.servoContact = true; st.hits += 1; log("충돌 감지 · 바닥이나 장애물에 막혔어요.", "error"); }
+      } else {
+        st.servoContact = false;
+        st.travel += next.reduce((sum, a, i) => sum + Math.abs(a - st.angles[i]), 0);
+        st.angles = next;
+      }
+      metrics();
+      if (sv.left <= 1e-4) { st.servo = null; sv.reply(state()); }
     }
     if (st.holding) {
       const { tip } = forward(st.angles);
@@ -407,6 +504,7 @@
     st.worker = null;
     st.running = false;
     st.motion = null;
+    st.servo = null;
     if (kind === "error") {
       setStatus("오류 발생", "error");
       log(error || "코드 실행 오류", "error");
@@ -418,6 +516,7 @@
       log("코드 실행이 끝났어요. 상자는 아직 목표 구역에 없어요.");
     }
     buttons();
+    onRunFinished(kind, error);
   }
 
   function stop(announce = true) {
@@ -426,6 +525,7 @@
     st.worker = null;
     st.running = false;
     st.motion = null;
+    st.servo = null;
     st.releaseReply = null;
     if (st.box.falling) { st.box.y = BOX / 2; st.box.falling = false; }
     buttons();
@@ -434,13 +534,21 @@
 
   function run() {
     if (st.running) return;
+    const language = langSelect.value;
     const source = codeEditor.value.trim();
-    if (!source) { log("실행할 코드를 입력하거나 '예제 불러오기'를 눌러 주세요.", "error"); return; }
+    const blocks = language === "blocks" ? blockCommands() : null;
+    if (language === "blocks" ? !blocks.length : !source) {
+      log(language === "blocks" ? "작업 공간에 블록을 놓거나 '예제 불러오기'를 눌러 주세요." : "실행할 코드를 입력하거나 '예제 불러오기'를 눌러 주세요.", "error");
+      return;
+    }
     reset(false);
+    st.language = language;
+    st.latestRun = null;
+    submitButton.disabled = true;
     st.running = true;
     setStatus("실행 중", "running");
     buttons();
-    log("로봇팔 코드 실행을 시작합니다.");
+    log({ python: "Python", ros2: "ROS 2", blocks: "블록" }[language] + " 로봇팔 코드 실행을 시작합니다.");
     try {
       st.worker = new Worker("./control-worker.js");
       st.worker.onmessage = event => {
@@ -454,8 +562,8 @@
         else if (m.type === "error") finish("error", m.message);
       };
       st.worker.onerror = event => finish("error", event.message);
-      st.worker.postMessage({ type: "run", language: "python", lab: "arm", code: source });
-      st.watchdog = setTimeout(() => { if (st.running) { stop(false); setStatus("중지됨"); log("60초 제한으로 자동 중지했어요.", "error"); } }, 60000);
+      st.worker.postMessage({ type: "run", language, lab: "arm", code: source, blocks });
+      st.watchdog = setTimeout(() => { if (st.running) { stop(false); setStatus("중지됨"); log("60초 제한으로 자동 중지했어요.", "error"); afterRun("timeout"); } }, 60000);
     } catch (err) {
       finish("error", err.message);
     }
@@ -478,8 +586,8 @@
 
   $("armRun").addEventListener("click", run);
   $("armStop").addEventListener("click", () => stop(true));
-  $("armReset").addEventListener("click", () => { reset(true); log("상자와 목표 위치를 새로 배치했어요."); });
-  $("armExample").addEventListener("click", () => { codeEditor.value = EXAMPLE; lines(); log("예제 코드를 불러왔어요."); });
+  $("armReset").addEventListener("click", () => { reset(true); st.latestRun = null; submitButton.disabled = true; log("상자와 목표 위치를 새로 배치했어요."); });
+  $("armExample").addEventListener("click", loadExample);
   $("armClear").addEventListener("click", () => { $("armOutput").innerHTML = '<div class="log muted"><time>--:--</time><span>로그를 지웠어요.</span></div>'; });
   codeEditor.addEventListener("input", lines);
   codeEditor.addEventListener("scroll", () => { $("armNums").scrollTop = codeEditor.scrollTop; });
@@ -489,9 +597,311 @@
   });
   addEventListener("resize", resize);
 
+
+  // ---------------- language, blocks editor, leaderboard and AI tips ----------------
+  const langSelect = $("armLanguage");
+  const blocksPanel = $("armBlocksPanel");
+  const editRow = $("armEditRow");
+  const workspace = $("armBlocksWorkspace");
+  const paletteEl = $("armBlockPalette");
+  const drafts = { python: "", ros2: "" };
+  const FILES = { python: "arm_mission.py", ros2: "arm_node.py", blocks: "arm_mission.blocks" };
+  const pythonRows = Array.from(document.querySelectorAll("#armApi .apirow"), row => [row.querySelector("code").textContent, row.querySelector("span").textContent]);
+  const API_ROWS = {
+    python: pythonRows,
+    ros2: [
+      ["create_publisher(Float64MultiArray, \"/arm/joint_commands\", 10)", "관절 각도 명령 (라디안)"],
+      ["create_publisher(Bool, \"/arm/gripper\", 10)", "집게 (True=집기)"],
+      ["create_client(MoveTo, \"/arm/move_to\")", "좌표 이동 서비스"],
+      ["MoveTo.Request() · x, y, angle", "요청 (각도는 라디안)"],
+      ["create_subscription(JointState, \"/joint_states\", cb, 10)", "관절 각도 (라디안)"],
+      ["create_subscription(Point, \"/arm/box\", cb, 10)", "상자 위치 (/arm/target, /arm/tip)"],
+      ["rclpy.spin(node)", "상자를 옮기면 종료"]
+    ],
+    blocks: [
+      ["상자 위로 · 높이(px)", "상자 중심 위로"],
+      ["목표 구역 위로 · 높이(px)", "목표 위로"],
+      ["그 자리에서 높이(px)", "위아래로만 이동"],
+      ["좌표로 이동 · x, y", "집게 끝을 좌표로"],
+      ["관절 각도 · 1, 2, 3(°)", "관절 직접 지정"],
+      ["집기 / 놓기", "상자 잡기 · 내려놓기"],
+      ["반복 · 끝 블록까지", "묶은 블록 반복"]
+    ]
+  };
+
+  function updateLanguage() {
+    if (st.language !== "blocks") drafts[st.language] = codeEditor.value;
+    const next = langSelect.value;
+    st.language = next;
+    $("armFilename").textContent = FILES[next];
+    const isBlocks = next === "blocks";
+    blocksPanel.hidden = !isBlocks;
+    editRow.hidden = isBlocks;
+    if (!isBlocks) { codeEditor.value = drafts[next] || ""; lines(); }
+    document.querySelectorAll("#armApi .apirow").forEach((row, i) => {
+      const [code, desc] = API_ROWS[next][i] || ["", ""];
+      row.querySelector("code").textContent = code;
+      row.querySelector("span").textContent = desc;
+      row.title = code + " — " + desc;
+    });
+  }
+
+  const LIBRARY = {
+    armAboveBox: { label: "상자 위로", kind: "move", category: "move", inputs: [{ value: 60, unit: "px 높이" }] },
+    armAboveTarget: { label: "목표 구역 위로", kind: "move", category: "move", inputs: [{ value: 175, unit: "px 높이" }] },
+    armLift: { label: "그 자리에서 높이", kind: "move", category: "move", inputs: [{ value: 190, unit: "px로" }] },
+    armMoveTo: { label: "좌표로 이동", kind: "move", category: "move", inputs: [{ pre: "x", value: 0 }, { pre: "y", value: 180 }] },
+    armJoints: { label: "관절 각도", kind: "move", category: "move", inputs: [{ pre: "1", value: 90 }, { pre: "2", value: -90 }, { pre: "3", value: -90, unit: "°" }] },
+    armGrab: { label: "집기", kind: "sensor", category: "grip", inputs: [] },
+    armRelease: { label: "놓기", kind: "sensor", category: "grip", inputs: [] },
+    repeat: { label: "반복", kind: "logic", category: "control", inputs: [{ value: 2, unit: "번" }] },
+    end: { label: "끝", kind: "logic", category: "control", inputs: [] },
+    wait: { label: "기다리기", kind: "control", category: "control", inputs: [{ value: 1, unit: "초" }] },
+    log: { label: "로그 출력", kind: "output", category: "output", inputs: [{ value: "상자를 옮깁니다", text: true }] }
+  };
+  let dragged = null;
+
+  function createPiece(name, values) {
+    const meta = LIBRARY[name];
+    const piece = document.createElement("div");
+    piece.className = "block-piece block-" + meta.kind;
+    piece.dataset.name = name;
+    piece.draggable = true;
+    piece.append(Object.assign(document.createElement("span"), { className: "block-label", textContent: meta.label }));
+    meta.inputs.forEach((spec, i) => {
+      if (spec.pre) piece.append(Object.assign(document.createElement("span"), { className: "block-unit", textContent: spec.pre }));
+      const input = document.createElement("input");
+      input.type = spec.text ? "text" : "number";
+      input.value = values && values[i] !== undefined ? values[i] : spec.value;
+      if (!spec.text) input.step = "any";
+      input.setAttribute("aria-label", meta.label + " 값 " + (i + 1));
+      piece.append(input);
+      if (spec.unit) piece.append(Object.assign(document.createElement("span"), { className: "block-unit", textContent: spec.unit }));
+    });
+    const remove = Object.assign(document.createElement("button"), { type: "button", textContent: "×", title: "블록 제거" });
+    remove.setAttribute("aria-label", "블록 제거");
+    remove.onclick = () => { piece.remove(); refreshWorkspace(); };
+    piece.append(remove);
+    piece.addEventListener("dragstart", event => { dragged = piece; piece.classList.add("dragging"); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", "existing"); });
+    piece.addEventListener("dragend", () => { piece.classList.remove("dragging"); dragged = null; clearMarkers(); });
+    return piece;
+  }
+
+  function refreshWorkspace() {
+    const hint = workspace.querySelector(".block-drop-hint");
+    hint.hidden = Boolean(workspace.querySelector(".block-piece"));
+    let depth = 0;
+    workspace.querySelectorAll(".block-piece").forEach(piece => {
+      if (piece.dataset.name === "end") depth = Math.max(0, depth - 1);
+      piece.style.marginLeft = depth * 22 + "px";
+      if (piece.dataset.name === "repeat") depth++;
+    });
+  }
+  function addPiece(name, values, before = null) {
+    workspace.insertBefore(createPiece(name, values), before || workspace.querySelector(".block-drop-hint"));
+    refreshWorkspace();
+  }
+  const clearMarkers = () => workspace.querySelectorAll(".drop-before,.drop-after").forEach(el => el.classList.remove("drop-before", "drop-after"));
+  function dropTarget(event) {
+    const target = event.target.closest(".block-piece");
+    if (!target || target === dragged) return { before: workspace.querySelector(".block-drop-hint") };
+    const before = event.clientY < target.getBoundingClientRect().top + target.offsetHeight / 2;
+    target.classList.toggle("drop-before", before);
+    target.classList.toggle("drop-after", !before);
+    return { before: before ? target : target.nextElementSibling };
+  }
+  function renderPalette(category) {
+    paletteEl.replaceChildren();
+    Object.entries(LIBRARY).filter(([, meta]) => meta.category === category).forEach(([name, meta]) => {
+      const button = Object.assign(document.createElement("button"), { type: "button", className: "palette-block palette-" + meta.kind, textContent: meta.label, draggable: true });
+      button.setAttribute("aria-label", meta.label + " 블록을 끌거나 눌러 추가");
+      button.onclick = () => addPiece(name);
+      button.addEventListener("dragstart", event => { dragged = null; event.dataTransfer.effectAllowed = "copy"; event.dataTransfer.setData("text/plain", "new:" + name); });
+      paletteEl.append(button);
+    });
+  }
+  const categoryButtons = Array.from(document.querySelectorAll("#armBlockCategories .block-category"));
+  categoryButtons.forEach(button => button.addEventListener("click", () => {
+    categoryButtons.forEach(item => item.classList.toggle("active", item === button));
+    renderPalette(button.dataset.category);
+  }));
+  workspace.addEventListener("dragover", event => { event.preventDefault(); clearMarkers(); dropTarget(event); });
+  workspace.addEventListener("drop", event => {
+    event.preventDefault();
+    const { before } = dropTarget(event);
+    const data = event.dataTransfer.getData("text/plain");
+    if (dragged) workspace.insertBefore(dragged, before || workspace.querySelector(".block-drop-hint"));
+    else if (data.startsWith("new:")) addPiece(data.slice(4), undefined, before);
+    clearMarkers();
+    refreshWorkspace();
+  });
+  $("armClearBlocks").addEventListener("click", () => { workspace.querySelectorAll(".block-piece").forEach(piece => piece.remove()); refreshWorkspace(); });
+
+  function blockCommands() {
+    return Array.from(workspace.querySelectorAll(".block-piece"), piece => {
+      const name = piece.dataset.name;
+      const inputs = Array.from(piece.querySelectorAll("input"), input => input.value);
+      if (name === "end" || name === "armGrab" || name === "armRelease") return { name };
+      if (name === "repeat") return { name, value: Number(inputs[0]) };
+      if (name === "wait") return { name, value: Number(inputs[0]) * 1000 };
+      if (name === "log") return { name, value: inputs[0] };
+      return { name, values: inputs.map(Number) };
+    });
+  }
+
+  function loadExample() {
+    if (st.language === "blocks") {
+      workspace.querySelectorAll(".block-piece").forEach(piece => piece.remove());
+      BLOCK_EXAMPLE.forEach(([name, values]) => addPiece(name, values));
+    } else {
+      codeEditor.value = EXAMPLES[st.language];
+      drafts[st.language] = codeEditor.value;
+      lines();
+    }
+    log("예제를 불러왔어요.");
+  }
+
+  // leaderboard (arm records only)
+  const board = document.createElement("section");
+  board.className = "leaderboard";
+  board.innerHTML = '<div class="lb-head"><div><small>PLAYER RECORDS</small><b>로봇팔 리더보드</b></div><button id="armLbRefresh" type="button">새로고침</button></div><label class="lb-input" hidden>한 줄 메시지 <input id="armLbMessage" maxlength="80" placeholder="기록과 함께 남길 한 줄 (선택)" autocomplete="off"></label><button id="armLbSubmit" class="lb-submit" type="button" disabled hidden>실행 기록 제출</button><ol id="armLbList" class="lb-list"><li class="lb-empty">기록을 불러오는 중…</li></ol><div class="lb-history-head">내 최근 실행</div><ul id="armHistoryList" class="history-list"><li class="lb-empty">로그인하면 개인 기록을 확인할 수 있어요.</li></ul>';
+  document.querySelector("#armPage .sim .console").insertAdjacentElement("afterend", board);
+  const lbList = $("armLbList"), historyList = $("armHistoryList"), submitButton = $("armLbSubmit"), messageInput = $("armLbMessage");
+  const user = () => (typeof currentUser !== "undefined" ? currentUser : null);
+  const apiBase = () => (typeof API_BASE !== "undefined" ? API_BASE : "/api");
+  const langLabel = code => (typeof LANGUAGE_LABELS !== "undefined" && LANGUAGE_LABELS[code]) || code || "—";
+  const emptyRow = (list, text) => list.replaceChildren(Object.assign(document.createElement("li"), { className: "lb-empty", textContent: text }));
+
+  function renderBoard(entries) {
+    if (!entries.length) return emptyRow(lbList, "아직 성공 기록이 없어요.");
+    lbList.replaceChildren(...entries.map((entry, index) => {
+      const row = document.createElement("li");
+      const info = Object.assign(document.createElement("span"), { className: "lb-player-info" });
+      info.append(Object.assign(document.createElement("span"), { className: "lb-name", textContent: entry.player_name }));
+      if (entry.message) info.append(Object.assign(document.createElement("small"), { className: "lb-message", textContent: entry.message, title: entry.message }));
+      row.append(
+        Object.assign(document.createElement("span"), { className: "lb-rank", textContent: String(index + 1).padStart(2, "0") }),
+        info,
+        Object.assign(document.createElement("small"), { className: "lb-language", textContent: langLabel(entry.language) }),
+        Object.assign(document.createElement("b"), { className: "lb-score", textContent: Number(entry.score).toLocaleString() + "점" })
+      );
+      return row;
+    }));
+  }
+  function renderHistory(entries) {
+    if (!entries.length) return emptyRow(historyList, "아직 제출한 로봇팔 기록이 없어요.");
+    historyList.replaceChildren(...entries.map(entry => {
+      const row = document.createElement("li");
+      row.append(
+        Object.assign(document.createElement("span"), { className: "lb-time", textContent: new Date(entry.created_at).toLocaleDateString() }),
+        Object.assign(document.createElement("small"), { className: "lb-language", textContent: langLabel(entry.language) }),
+        Object.assign(document.createElement("span"), { className: "lb-result" + (entry.success ? "" : " fail"), textContent: entry.success ? "성공" : "미션 미완료" }),
+        Object.assign(document.createElement("span"), { className: "lb-score", textContent: Number(entry.score).toLocaleString() + "점" })
+      );
+      return row;
+    }));
+  }
+  async function refreshBoard() {
+    const signedIn = Boolean(user());
+    board.querySelector(".lb-input").hidden = !signedIn;
+    submitButton.hidden = !signedIn;
+    try {
+      const response = await fetch(apiBase() + "/leaderboard?limit=5&lab=arm");
+      if (!response.ok) throw new Error("API unavailable");
+      renderBoard((await response.json()).entries || []);
+    } catch (_) { emptyRow(lbList, "기록 서버에 연결할 수 없어요."); }
+    if (!signedIn) return emptyRow(historyList, "개인 실행 기록을 보려면 로그인해 주세요.");
+    try {
+      const response = await fetch(apiBase() + "/runs?limit=5&lab=arm");
+      if (!response.ok) throw new Error("API unavailable");
+      renderHistory((await response.json()).entries || []);
+    } catch (_) { emptyRow(historyList, "기록 서버에 연결할 수 없어요."); }
+  }
+  async function submitRun() {
+    if (!st.latestRun) return;
+    submitButton.disabled = true;
+    submitButton.textContent = "저장 중…";
+    try {
+      const response = await fetch(apiBase() + "/runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lab: "arm", message: messageInput.value.trim(), ...st.latestRun })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "기록을 저장하지 못했어요.");
+      log("실행 기록 저장 · " + Number(data.run.score).toLocaleString() + "점", "ok");
+      st.latestRun = null;
+      await refreshBoard();
+    } catch (error) {
+      log(error.message || "기록 서버에 연결할 수 없어요.", "error");
+      submitButton.disabled = false;
+    } finally { submitButton.textContent = "실행 기록 제출"; }
+  }
+  submitButton.addEventListener("click", submitRun);
+  $("armLbRefresh").addEventListener("click", refreshBoard);
+
+  // AI tips after three failed runs in a row
+  const hintBox = $("armHint"), hintBody = $("armHintBody"), hintMeta = $("armHintMeta"), hintLogin = $("armHintLogin");
+  let failStreak = 0;
+  let lastHintKey = "";
+  $("armHintClose").addEventListener("click", () => { hintBox.hidden = true; });
+  hintLogin.addEventListener("click", () => { if (typeof loginDialog !== "undefined") loginDialog.showModal(); });
+  function showHint(state, text, meta = "") {
+    hintBox.hidden = false;
+    hintBox.dataset.state = state;
+    hintBody.textContent = text;
+    hintMeta.textContent = meta;
+    hintLogin.hidden = state !== "login";
+  }
+  const signature = () => st.language + "|" + (st.language === "blocks" ? JSON.stringify(blockCommands()) : codeEditor.value);
+  async function requestHint(kind, error) {
+    if (!user()) { showHint("login", failStreak + "번 연속으로 상자를 옮기지 못했어요. 로그인하면 AI가 실패 원인과 고칠 방법을 알려 줘요."); lastHintKey = ""; return; }
+    if (typeof aiHintsEnabled !== "undefined" && !aiHintsEnabled) return;
+    showHint("loading", "AI가 마지막 실행을 살펴보고 있어요…", failStreak + "번 연속 실패");
+    const s = state();
+    const payload = {
+      lab: "arm",
+      language: st.language,
+      code: st.language === "blocks" ? "" : codeEditor.value,
+      blocks: st.language === "blocks" ? blockCommands() : [],
+      failures: failStreak,
+      outcome: { kind, error: error || "", collisions: st.hits, distancePx: Math.round(st.travel), seconds: Math.round(st.time * 10) / 10, logs: Array.from(document.querySelectorAll("#armOutput .log span"), span => span.textContent).slice(-30) },
+      scene: { box: { x: s.box[0], y: s.box[1] }, target: { x: s.target[0], y: 0 }, arm: { angles: s.angles, tip: { x: s.tip[0], y: s.tip[1] }, holding: s.holding } }
+    };
+    try {
+      const response = await fetch(apiBase() + "/hint", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "AI 조언을 받지 못했어요.");
+      showHint("tip", data.tip, failStreak + "번 연속 실패 · AI가 코드와 실행 결과를 분석했어요");
+    } catch (requestError) {
+      lastHintKey = "";
+      showHint("error", requestError.message || "AI 조언을 받지 못했어요.");
+    }
+  }
+  function afterRun(kind, error) {
+    if (kind === "done" && st.done) { failStreak = 0; lastHintKey = ""; hintBox.hidden = true; return; }
+    failStreak += 1;
+    if (failStreak < 3) return;
+    const key = signature();
+    if (key === lastHintKey) return;
+    lastHintKey = key;
+    requestHint(kind === "done" ? "incomplete" : kind, error);
+  }
+  function onRunFinished(kind, error) {
+    if (kind !== "error" && kind !== "timeout") {
+      st.latestRun = { success: st.done, distancePx: Math.round(st.travel), durationMs: Math.round(st.time * 1000), collisions: st.hits, language: st.language };
+      submitButton.disabled = false;
+    }
+    afterRun(kind, error);
+  }
+
+  langSelect.addEventListener("change", updateLanguage);
+  renderPalette("move");
+  refreshWorkspace();
+
   randomize();
   reset(false);
   lines();
   requestAnimationFrame(frame);
-  window.armLab = { show: () => requestAnimationFrame(resize), state, solve, forward, poseCollides };
+  window.armLab = { show: () => { requestAnimationFrame(resize); refreshBoard(); }, state, solve, forward, poseCollides };
 })();
