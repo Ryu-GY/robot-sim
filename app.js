@@ -53,7 +53,7 @@ function randomizeWalls(){
 function draw(){
  const p=PALETTES[document.documentElement.dataset.theme==="neon"?"neon":"midnight"];
  c.clearRect(0,0,W,H);c.fillStyle=p.scene;c.fillRect(0,0,W,H);c.strokeStyle=p.grid;c.lineWidth=1;
- for(let x=20;x<W;x+=40){c.beginPath();c.moveTo(x,0);c.lineTo(x,H);c.stroke()}for(let y=20;y<H;y+=40){c.beginPath();c.moveTo(0,y);c.lineTo(W,y);c.stroke()}
+ for(let x=50;x<W;x+=50){c.beginPath();c.moveTo(x,0);c.lineTo(x,H);c.stroke()}for(let y=50;y<H;y+=50){c.beginPath();c.moveTo(0,y);c.lineTo(W,y);c.stroke()}
  c.strokeStyle=p.boundary;c.setLineDash([3,6]);c.strokeRect(8,8,W-16,H-16);c.setLineDash([]);
  s.scan.forEach(q=>{const a=(s.a+q.a)*Math.PI/180;c.beginPath();c.moveTo(s.x,s.y);c.lineTo(s.x+Math.cos(a)*q.d,s.y+Math.sin(a)*q.d);c.strokeStyle=p.sensor;c.stroke()});
  if(s.trail.length>1){c.beginPath();c.moveTo(s.trail[0].x,s.trail[0].y);s.trail.slice(1).forEach(q=>c.lineTo(q.x,q.y));c.strokeStyle=p.trail;c.setLineDash([4,5]);c.stroke();c.setLineDash([])}
