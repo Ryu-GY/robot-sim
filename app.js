@@ -322,12 +322,13 @@ async function openMypage(setup = false, navigate = true) {
 // Pages live in history.state only, so the address bar always stays at the site root.
 function currentPage() {
   const page = history.state && history.state.page;
-  return ["mypage", "admin", "drive", "arm", "line", "maze"].includes(page) ? page : "home";
+  return ["mypage", "admin", "drive", "arm", "line", "maze", "draw"].includes(page) ? page : "home";
 }
 const landingPage = document.getElementById("landingPage");
 const armPage = document.getElementById("armPage");
 const linePage = document.getElementById("linePage");
 const mazePage = document.getElementById("mazePage");
+const drawPage = document.getElementById("drawPage");
 // Show exactly one page; "home" is the lab landing page, "drive" the driving simulator.
 function showPage(name) {
   landingPage.hidden = name !== "home";
@@ -337,13 +338,15 @@ function showPage(name) {
   armPage.hidden = name !== "arm";
   linePage.hidden = name !== "line";
   mazePage.hidden = name !== "maze";
+  drawPage.hidden = name !== "draw";
   if (name === "drive") { loadDriveImages(); requestAnimationFrame(resize); }
   if (name === "arm" && window.armLab) window.armLab.show();
   if (name === "line" && window.lineLab) window.lineLab.show();
   if (name === "maze" && window.mazeLab) window.mazeLab.show();
+  if (name === "draw" && window.drawLab) window.drawLab.show();
 }
 function openLab(lab) {
-  if (!["drive", "arm", "line", "maze"].includes(lab)) return;
+  if (!["drive", "arm", "line", "maze", "draw"].includes(lab)) return;
   if (currentPage() !== lab) history.pushState({ page: lab }, "", location.pathname);
   showPage(lab);
   scrollTo(0, 0);

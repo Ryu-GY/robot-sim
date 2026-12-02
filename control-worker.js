@@ -644,6 +644,7 @@ async function runProgram(source, robot, language, lab) {
   const armLab = lab === "arm";
   const lineLab = lab === "line";
   const mazeLab = lab === "maze";
+  const drawLab = lab === "draw";
   const program = parseProgram(source);
   if (!program.length) throw Error("실행할 코드가 없어요.");
   let steps = 0;
@@ -780,6 +781,59 @@ async function runProgram(source, robot, language, lab) {
     wait: async (args, line) => { await robot.wait(number(args[0], line, "wait()")); return null; },
     log: async args => { say(args); return null; }
   };
+  // Drawing lab: a turtle-style pen robot. Headings are degrees clockwise on screen (0 = right).
+  const drawState = () => robot.command("draw_state", []);
+  const drawCall = async (name, args, line) => {
+    try { return await robot.command(name, args); }
+    catch (error) {
+      const message = error && error.message || String(error);
+      if (message === "Execution stopped") throw fatalError(message);
+      throw typedError("ValueError", line, message);
+    }
+  };
+  const rgbText = (values, line) => {
+    const rgb = values.map(value => number(value, line, "색 값"));
+    if (!rgb.every(value => value >= 0 && value <= 255)) throw typedError("ValueError", line, "r, g, b는 0~255 사이 숫자여야 해요.");
+    return "rgb(" + rgb.map(Math.round).join(", ") + ")";
+  };
+  const xyArgs = (args, kwargs, line, what) => {
+    const pair = args.length === 1 && Array.isArray(args[0]) ? args[0] : [args.length > 0 ? args[0] : kwargs.x, args.length > 1 ? args[1] : kwargs.y];
+    if (pair.length !== 2 || pair.some(value => value === undefined)) throw typedError("TypeError", line, what + "에는 x, y 두 좌표가 필요해요. 예: pen.goto(450, 270)");
+    return pair.map(value => number(value, line, what + " 좌표"));
+  };
+  const drawApi = {
+    forward: async (args, line) => { await drawCall("draw_move", [number(args[0], line, "forward() 거리")], line); return null; },
+    backward: async (args, line) => { await drawCall("draw_move", [-number(args[0], line, "backward() 거리")], line); return null; },
+    left: async (args, line) => { await drawCall("draw_turn", [-number(args[0], line, "left() 각도")], line); return null; },
+    right: async (args, line) => { await drawCall("draw_turn", [number(args[0], line, "right() 각도")], line); return null; },
+    goto: async (args, line, kwargs) => { await drawCall("draw_goto", xyArgs(args, kwargs, line, "goto()"), line); return null; },
+    circle: async (args, line, kwargs) => {
+      const radius = args.length > 0 ? args[0] : kwargs.radius;
+      if (radius === undefined) throw typedError("TypeError", line, "circle()에는 반지름이 필요해요. 예: pen.circle(50)");
+      const extent = args.length > 1 ? args[1] : kwargs.extent !== undefined ? kwargs.extent : 360;
+      await drawCall("draw_circle", [number(radius, line, "circle() 반지름"), number(extent, line, "circle() 각도")], line);
+      return null;
+    },
+    up: async (args, line) => { await drawCall("draw_pen", [false], line); return null; },
+    down: async (args, line) => { await drawCall("draw_pen", [true], line); return null; },
+    color: async (args, line) => {
+      let color;
+      if (args.length >= 3) color = rgbText(args.slice(0, 3), line);
+      else if (args.length === 1 && Array.isArray(args[0]) && args[0].length === 3) color = rgbText(args[0], line);
+      else if (args.length === 1 && typeof args[0] === "string") color = args[0];
+      else throw typedError("TypeError", line, "color()에는 \"red\"나 \"#ff8800\" 같은 문자열, 또는 r, g, b 세 숫자를 넣어 주세요.");
+      await drawCall("draw_pen", [null, color], line);
+      return null;
+    },
+    width: async (args, line) => { await drawCall("draw_pen", [null, null, number(args[0], line, "width() 굵기")], line); return null; },
+    speed: async (args, line) => { await drawCall("draw_speed", [number(args[0], line, "speed() 값")], line); return null; },
+    position: async () => tuple((await drawState()).pose),
+    heading: async () => (await drawState()).pose[2],
+    is_down: async () => Boolean((await drawState()).pen.down),
+    clear: async (args, line) => { await drawCall("draw_clear", [], line); return null; },
+    wait: async (args, line) => { await robot.wait(number(args[0], line, "wait()")); return null; },
+    log: async args => { say(args); return null; }
+  };
   const sleep = async (args, line) => { await robot.wait(number(args[0], line, "sleep()") * 1000); return null; };
   const logOut = async args => { say(args); return null; };
   const logger = { info: logOut, warn: logOut, warning: logOut, error: logOut, debug: logOut };
@@ -824,7 +878,7 @@ async function runProgram(source, robot, language, lab) {
     return number(value ?? 0, line, "Twist." + part + "." + axis);
   };
   const publish = (topic, msg, line) => {
-    if (topic !== "/cmd_vel") return;
+    if (topic !== (drawLab ? "/turtle1/cmd_vel" : "/cmd_vel")) return;
     if (!(msg instanceof PyInstance) || msg.cls !== Twist) throw typedError("TypeError", line, "/cmd_vel에는 Twist 메시지를 보내야 해요.");
     rosState.cmd = { v: vectorPart(msg, "linear", "x", line), w: vectorPart(msg, "angular", "z", line) };
     rosState.published = true;
@@ -870,7 +924,40 @@ async function runProgram(source, robot, language, lab) {
   const MoveTo = new PyClass("MoveTo", null, new Map([["Request", MoveToRequest]]));
   const armRosState = { target: null };
   const armPoint = values => makeMsg("Point", { x: values[0], y: values[1], z: values[2] || 0 });
-  const KNOWN_SUBSCRIPTIONS = armLab
+  // Drawing lab: a turtlesim-like interface (/turtle1/cmd_vel, /turtle1/pose, set_pen, teleport_absolute)
+  // in px with the y axis up, theta in radians counterclockwise.
+  const TurtlePose = new PyClass("Pose", null, new Map());
+  const serviceType = (name, fields) => new PyClass(name, null, new Map([["Request", new PyClass("Request", null, new Map([["__init__", async (args, line, kwargs) => {
+    for (const [key, fallback] of Object.entries(fields)) args[0].attrs.set(key, kwargs[key] !== undefined ? kwargs[key] : fallback);
+    return null;
+  }]]))]]));
+  const SetPen = serviceType("SetPen", { r: 29, g: 23, b: 36, width: 3, off: 0 });
+  const TeleportAbsolute = serviceType("TeleportAbsolute", { x: 450, y: 270, theta: 0 });
+  const drawRos = { idle: 0 };
+  function drawClient(args, line) {
+    const services = { "/turtle1/set_pen": SetPen, "/turtle1/teleport_absolute": TeleportAbsolute };
+    const name = topicName(args[2], line);
+    if (!services[name] || services[name] !== args[1]) throw typedError("ValueError", line, "쓸 수 있는 서비스는 create_client(SetPen, '/turtle1/set_pen')과 create_client(TeleportAbsolute, '/turtle1/teleport_absolute')예요.");
+    const type = args[1];
+    const Request = type.attrs.get("Request");
+    const callService = async (request, at) => {
+      if (!(request instanceof PyInstance) || request.cls !== Request) throw typedError("TypeError", at, type.name + ".Request()를 만들어서 넣어 주세요.");
+      const field = key => request.attrs.get(key) ?? 0;
+      if (type === SetPen) await drawCall("draw_pen", [!truthy(field("off")), rgbText(["r", "g", "b"].map(field), at), number(field("width"), at, "SetPen width") || 1], at);
+      else await drawCall("draw_teleport", [number(field("x"), at, "x"), 540 - number(field("y"), at, "y"), -number(field("theta"), at, "theta") * 180 / Math.PI], at);
+      return makeMsg("Response", {});
+    };
+    return makeMsg("Client", {
+      wait_for_service: async () => true,
+      service_is_ready: async () => true,
+      call: async (callArgs, at) => callService(callArgs[0], at),
+      call_async: async (callArgs, at) => {
+        const response = await callService(callArgs[0], at);
+        return makeMsg("Future", { result: async () => response, done: async () => true });
+      }
+    });
+  }
+  const KNOWN_SUBSCRIPTIONS = drawLab ? { "/turtle1/pose": TurtlePose } : armLab
     ? { "/joint_states": JointState, "/arm/box": Point, "/arm/target": Point, "/arm/tip": Point }
     : lineLab ? { "/line_sensors": Float32MultiArray, "/odom": Odometry }
     : { "/scan": LaserScan, "/odom": Odometry };
@@ -905,7 +992,7 @@ async function runProgram(source, robot, language, lab) {
     },
     create_subscription: async (args, line) => {
       const topic = topicName(args[2], line);
-      if (!KNOWN_SUBSCRIPTIONS[topic]) throw typedError("ValueError", line, armLab ? "구독할 수 있는 토픽은 /joint_states(JointState), /arm/box, /arm/target, /arm/tip(Point)이에요." : lineLab ? "구독할 수 있는 토픽은 /line_sensors(Float32MultiArray), /odom(Odometry)이에요." : "구독할 수 있는 토픽은 /scan(LaserScan), /odom(Odometry)이에요.");
+      if (!KNOWN_SUBSCRIPTIONS[topic]) throw typedError("ValueError", line, drawLab ? "구독할 수 있는 토픽은 /turtle1/pose(Pose)예요." : armLab ? "구독할 수 있는 토픽은 /joint_states(JointState), /arm/box, /arm/target, /arm/tip(Point)이에요." : lineLab ? "구독할 수 있는 토픽은 /line_sensors(Float32MultiArray), /odom(Odometry)이에요." : "구독할 수 있는 토픽은 /scan(LaserScan), /odom(Odometry)이에요.");
       if (args[1] !== KNOWN_SUBSCRIPTIONS[topic]) throw typedError("TypeError", line, topic + " 토픽은 " + KNOWN_SUBSCRIPTIONS[topic].name + " 타입으로 구독해야 해요.");
       if (!isCallable(args[3])) throw typedError("TypeError", line, "create_subscription()의 세 번째 값은 콜백 함수여야 해요.");
       const subscription = { topic, callback: args[3] };
@@ -921,6 +1008,7 @@ async function runProgram(source, robot, language, lab) {
       return makeMsg("Timer", { cancel: async () => { timer.cancelled = true; return null; } });
     },
     create_client: async (args, line) => {
+      if (drawLab) return drawClient(args, line);
       if (!armLab || args[1] !== MoveTo || topicName(args[2], line) !== "/arm/move_to") throw typedError("ValueError", line, armLab ? "쓸 수 있는 서비스는 create_client(MoveTo, '/arm/move_to')예요." : lineLab ? "라인 트레이서에는 서비스가 없어요. /cmd_vel로 속도를 보내 주세요." : mazeLab ? "미로 로봇에는 서비스가 없어요. /cmd_vel로 Twist를 보내 주세요." : "주행 로봇에는 서비스가 없어요.");
       const callService = async (request, at) => {
         if (!(request instanceof PyInstance) || request.cls !== MoveToRequest) throw typedError("TypeError", at, "MoveTo.Request()를 만들어서 넣어 주세요.");
@@ -1026,7 +1114,31 @@ async function runProgram(source, robot, language, lab) {
     if (v > 0) await mazeCall("maze_forward", [1], line);
   }
 
+  // Drawing: /turtle1/pose goes to subscribers, then the last Twist moves the robot for dt (the pen draws).
+  async function drawRosStep(dt, line) {
+    tick(line);
+    if (rosState.subs.length) {
+      const st = await drawState();
+      const theta = -st.pose[2] * Math.PI / 180;
+      const msg = makeMsg("Pose", { x: st.pose[0], y: 540 - st.pose[1], theta: Math.atan2(Math.sin(theta), Math.cos(theta)), linear_velocity: rosState.cmd.v, angular_velocity: rosState.cmd.w });
+      for (const sub of rosState.subs.slice()) await call(sub.callback, [msg], {}, line);
+    }
+    rosState.time += dt;
+    for (const timer of rosState.timers) {
+      let fired = 0;
+      while (!timer.cancelled && !rosState.shutdown && rosState.time + 1e-9 >= timer.next && fired++ < 20) {
+        timer.next += timer.period;
+        await call(timer.callback, [], {}, line);
+      }
+    }
+    if (rosState.shutdown) return;
+    const { v, w } = rosState.cmd;
+    if (v || w) { drawRos.idle = 0; await drawCall("draw_velocity", [v, w, dt], line); }
+    else { drawRos.idle += dt; await robot.wait(dt * 1000); }
+  }
+
   async function rosStep(dt, line) {
+    if (drawLab) return drawRosStep(dt, line);
     if (armLab) return armRosStep(dt, line);
     if (lineLab) return lineRosStep(dt, line);
     if (mazeLab) return mazeRosStep(dt, line);
@@ -1065,13 +1177,17 @@ async function runProgram(source, robot, language, lab) {
       let warned = false;
       while (!rosState.shutdown) {
         await rosStep(SPIN_DT, line);
-        if (armLab ? (await armState()).done : lineLab ? (await lineState()).done : mazeLab ? (await mazeState()).done : await robot.atGoal()) {
+        if (drawLab && rosState.published && drawRos.idle >= 3) {
+          say(["로봇이 3초 동안 멈춰 있어서 spin을 마쳤어요."]);
+          break;
+        }
+        if (drawLab ? false : armLab ? (await armState()).done : lineLab ? (await lineState()).done : mazeLab ? (await mazeState()).done : await robot.atGoal()) {
           say([armLab ? "상자를 목표 구역에 옮겨서 spin을 마쳤어요." : lineLab ? "한 바퀴를 돌아서 spin을 마쳤어요." : mazeLab ? "출구에 도착해서 spin을 마쳤어요." : "목표에 도착해서 spin을 마쳤어요."]);
           break;
         }
         if (!warned && !rosState.published && rosState.time >= 2) {
           warned = true;
-          say([armLab ? "아직 로봇팔에 보낸 명령이 없어요. /arm/joint_commands, /arm/gripper 퍼블리셔나 /arm/move_to 서비스를 써 보세요." : "/cmd_vel에 아직 Twist 메시지가 없어요. create_publisher()와 publish()를 확인해 보세요."]);
+          say([armLab ? "아직 로봇팔에 보낸 명령이 없어요. /arm/joint_commands, /arm/gripper 퍼블리셔나 /arm/move_to 서비스를 써 보세요." : drawLab ? "/turtle1/cmd_vel에 아직 Twist 메시지가 없어요. create_publisher(Twist, '/turtle1/cmd_vel', 10)과 publish()를 확인해 보세요." : "/cmd_vel에 아직 Twist 메시지가 없어요. create_publisher()와 publish()를 확인해 보세요."]);
         }
       }
       return null;
@@ -1256,6 +1372,14 @@ async function runProgram(source, robot, language, lab) {
           geometry_msgs: { msg: { Point } },
           arm_interfaces: { srv: { MoveTo } }
         }
+      : ros && drawLab
+      ? {
+          rclpy,
+          Node: NodeClass,
+          Twist, Vector3, Pose: TurtlePose, SetPen, TeleportAbsolute,
+          geometry_msgs: { msg: { Twist, Vector3 } },
+          turtlesim: { msg: { Pose: TurtlePose }, srv: { SetPen, TeleportAbsolute } }
+        }
       : ros && lineLab
       ? {
           rclpy,
@@ -1274,7 +1398,7 @@ async function runProgram(source, robot, language, lab) {
           sensor_msgs: { msg: { LaserScan } },
           nav_msgs: { msg: { Odometry } }
         }
-      : armLab ? { arm: armApi } : lineLab ? { line: lineApi } : mazeLab ? { maze: mazeApi } : { robot: robotApi })
+      : armLab ? { arm: armApi } : lineLab ? { line: lineApi } : mazeLab ? { maze: mazeApi } : drawLab ? { pen: drawApi } : { robot: robotApi })
   }));
 
   async function sortItems(list, kwargs, line) {
@@ -1294,13 +1418,16 @@ async function runProgram(source, robot, language, lab) {
     if (armLab && name === "robot") throw typedError("NameError", line, "로봇팔 실험에서는 robot 대신 arm을 써요. 예: arm.move_to(x, y), arm.grab()");
     if (lineLab && ros && name === "line") throw typedError("NameError", line, "ROS 2 모드에서는 line 대신 /line_sensors를 구독하고 /cmd_vel에 Twist를 보내서 움직여요. '예제 불러오기'로 구조를 확인해 보세요.");
     if (lineLab && (name === "robot" || name === "arm")) throw typedError("NameError", line, ros ? "ROS 2 모드에서는 " + name + " 대신 /line_sensors를 구독하고 /cmd_vel에 Twist를 보내서 움직여요." : "라인 트레이서 실험에서는 " + name + " 대신 line을 써요. 예: line.sensors(), line.drive(120, 120)");
+    if (drawLab && ros && name === "pen") throw typedError("NameError", line, "ROS 2 모드에서는 pen 대신 /turtle1/cmd_vel에 Twist를 보내고 /turtle1/set_pen 서비스로 펜을 바꿔요. '예제 불러오기'로 구조를 확인해 보세요.");
+    if (drawLab && ["robot", "arm", "line", "maze"].includes(name)) throw typedError("NameError", line, ros ? "ROS 2 모드에서는 " + name + " 대신 /turtle1/cmd_vel에 Twist를 보내서 움직여요." : "그림 그리기 실험에서는 " + name + " 대신 pen을 써요. 예: pen.forward(100), pen.right(90)");
+    if (!drawLab && name === "pen") throw typedError("NameError", line, "pen은 그림 그리기 실험에서 쓰는 명령이에요.");
     if (mazeLab && ros && name === "maze") throw typedError("NameError", line, "ROS 2 모드에서는 maze 대신 /scan을 구독하고 /cmd_vel에 Twist를 보내서 움직여요. '예제 불러오기'로 구조를 확인해 보세요.");
     if (mazeLab && ["robot", "arm", "line"].includes(name)) throw typedError("NameError", line, ros ? "ROS 2 모드에서는 " + name + " 대신 /scan을 구독하고 /cmd_vel에 Twist를 보내서 움직여요." : "미로 탐색 실험에서는 " + name + " 대신 maze를 써요. 예: maze.forward(), maze.wall_front()");
     if (!mazeLab && name === "maze") throw typedError("NameError", line, "maze는 미로 탐색 실험에서 쓰는 명령이에요.");
     if (!lineLab && name === "line") throw typedError("NameError", line, "line은 라인 트레이서 실험에서 쓰는 명령이에요.");
     if (!armLab && name === "arm") throw typedError("NameError", line, "arm은 로봇팔 실험에서 쓰는 명령이에요. 주행 로봇은 robot.forward()처럼 써 주세요.");
     if (ros && name === "robot") throw typedError("NameError", line, "ROS 2 모드에서는 robot 대신 /cmd_vel 토픽에 Twist를 보내서 움직여요. '예제 불러오기'로 구조를 확인해 보세요.");
-    if (!ros && ["rclpy", "Node", "Twist", "LaserScan", "Odometry"].includes(name)) throw typedError("NameError", line, "'" + name + "'은(는) ROS 2 모드에서 쓸 수 있어요. Python 모드에서는 " + (mazeLab ? "maze.forward()" : lineLab ? "line.drive()" : armLab ? "arm.move_to()" : "robot.forward()") + " 같은 명령을 써 주세요.");
+    if (!ros && ["rclpy", "Node", "Twist", "LaserScan", "Odometry"].includes(name)) throw typedError("NameError", line, "'" + name + "'은(는) ROS 2 모드에서 쓸 수 있어요. Python 모드에서는 " + (drawLab ? "pen.forward()" : mazeLab ? "maze.forward()" : lineLab ? "line.drive()" : armLab ? "arm.move_to()" : "robot.forward()") + " 같은 명령을 써 주세요.");
     throw typedError("NameError", line, "'" + name + "'이(가) 정의되지 않았어요.");
   };
   const setVar = (scope, name, value) => {
@@ -2007,6 +2134,58 @@ async function executeMazeOperations(operations, robot) {
   }
 }
 
+function parseDrawBlock(block, at, index) {
+  const name = block && block.name;
+  const value = Number(block && block.value);
+  const need = (ok, message) => { if (!ok) throw Error(at + ": " + message); };
+  if (name === "log") return { name, text: String(block.value ?? ""), index };
+  if (name === "wait") { need(Number.isFinite(value) && value >= 0, "값을 숫자로 입력해 주세요."); return { name, values: [value], index }; }
+  if (name === "drawPenUp" || name === "drawPenDown") return { name, values: [], index };
+  if (name === "drawColor") { need(typeof block.value === "string" && block.value, "펜 색을 골라 주세요."); return { name, values: [block.value], index }; }
+  if (name === "drawGoto") {
+    const values = (Array.isArray(block.values) ? block.values : []).map(Number);
+    need(values.length === 2 && values.every(Number.isFinite), "x, y를 숫자로 입력해 주세요.");
+    return { name, values, index };
+  }
+  const ranges = { drawForward: [-2000, 2000, "거리"], drawLeft: [-3600, 3600, "각도"], drawRight: [-3600, 3600, "각도"], drawCircle: [-1000, 1000, "반지름"], drawWidth: [1, 40, "굵기"], drawSpeed: [0, 10, "속도"] };
+  if (!ranges[name]) throw Error(at + "은(는) 그림 그리기에서 쓸 수 없는 블록이에요.");
+  const [min, max, what] = ranges[name];
+  need(Number.isFinite(value) && value >= min && value <= max, what + "는 " + min + "~" + max + " 사이 숫자로 입력해 주세요.");
+  if (name === "drawCircle") need(Math.abs(value) >= 1, "반지름은 1px 이상이어야 해요.");
+  return { name, values: [value], index };
+}
+
+async function executeDrawOperations(operations, robot) {
+  for (const operation of operations) {
+    if (!active) throw Error("Execution stopped");
+    if (operation.name === "repeat") {
+      for (let i = 0; i < operation.count; i++) await executeDrawOperations(operation.body, robot);
+      continue;
+    }
+    try {
+      const v = operation.values || [];
+      const commands = {
+        drawForward: ["draw_move", [v[0]]],
+        drawLeft: ["draw_turn", [-v[0]]],
+        drawRight: ["draw_turn", [v[0]]],
+        drawCircle: ["draw_circle", [v[0], 360]],
+        drawGoto: ["draw_goto", v],
+        drawPenUp: ["draw_pen", [false]],
+        drawPenDown: ["draw_pen", [true]],
+        drawColor: ["draw_pen", [null, v[0]]],
+        drawWidth: ["draw_pen", [null, null, v[0]]],
+        drawSpeed: ["draw_speed", [v[0]]]
+      };
+      if (commands[operation.name]) await robot.command(...commands[operation.name]);
+      else if (operation.name === "wait") await robot.wait(v[0]);
+      else if (operation.name === "log") logArgs([operation.text]);
+    } catch (error) {
+      if (error && error.message === "Execution stopped") throw error;
+      throw Error((operation.index + 1) + "번째 블록: " + (error && error.message || error));
+    }
+  }
+}
+
 function parseBlocks(blocks, lab) {
   if (!Array.isArray(blocks) || blocks.length === 0) throw Error("블록을 하나 이상 추가해 주세요.");
   const root = [];
@@ -2017,6 +2196,8 @@ function parseBlocks(blocks, lab) {
     const name = block && block.name;
     if (lab === "arm" && (name === "ifNear" || name === "untilGoal" || name === "else")) throw Error(at + "은(는) 로봇팔에서 쓸 수 없는 블록이에요.");
     if (lab === "line" && (name === "ifNear" || name === "untilGoal")) throw Error(at + "은(는) 라인 트레이서에서 쓸 수 없는 블록이에요.");
+    if (lab === "draw" && ["ifNear", "lineIf", "untilLap", "mazeIf", "untilGoal"].includes(name)) throw Error(at + "은(는) 그림 그리기에서 쓸 수 없는 블록이에요.");
+    if (lab !== "draw" && typeof name === "string" && name.startsWith("draw")) throw Error(at + "은(는) 그림 그리기에서만 쓸 수 있어요.");
     if (lab === "maze" && ["ifNear", "lineIf", "untilLap"].includes(name)) throw Error(at + "은(는) 미로 탐색에서 쓸 수 없는 블록이에요.");
     if (lab !== "maze" && name === "mazeIf") throw Error(at + "은(는) 미로 탐색에서만 쓸 수 있어요.");
     if (lab !== "line" && (name === "lineIf" || name === "untilLap")) throw Error(at + "은(는) 라인 트레이서에서만 쓸 수 있어요.");
@@ -2062,7 +2243,7 @@ function parseBlocks(blocks, lab) {
       if (!top.node) throw Error(at + ": 짝이 되는 '만약'이나 '반복' 블록이 없는 '끝' 블록이에요.");
       stack.pop();
     } else {
-      top.list.push(lab === "arm" ? parseArmBlock(block, at, index) : lab === "line" ? parseLineBlock(block, at, index) : lab === "maze" ? parseMazeBlock(block, at, index) : parseSimpleBlock(block, at));
+      top.list.push(lab === "arm" ? parseArmBlock(block, at, index) : lab === "line" ? parseLineBlock(block, at, index) : lab === "maze" ? parseMazeBlock(block, at, index) : lab === "draw" ? parseDrawBlock(block, at, index) : parseSimpleBlock(block, at));
     }
   });
   if (stack.length > 1) throw Error((stack[stack.length - 1].node.index + 1) + "번째 블록을 닫는 '끝' 블록이 필요해요.");
@@ -2138,6 +2319,7 @@ onmessage = event => {
       ? (message.lab === "arm" ? executeArmOperations(parseBlocks(message.blocks, "arm"), robot)
         : message.lab === "line" ? executeLineOperations(parseBlocks(message.blocks, "line"), robot)
         : message.lab === "maze" ? executeMazeOperations(parseBlocks(message.blocks, "maze"), robot)
+        : message.lab === "draw" ? executeDrawOperations(parseBlocks(message.blocks, "draw"), robot)
         : executeOperations(parseBlocks(message.blocks), robot))
       : runProgram(String(message.code || ""), robot, message.language, message.lab);
     Promise.resolve(execution).then(() => {

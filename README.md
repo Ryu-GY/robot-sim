@@ -28,11 +28,12 @@ The Render free web service can spin down when idle. The free Postgres database 
 
 ## Pages
 
-- **Lab home** (default): a hero with a start button and one card per lab. All four labs are playable: the driving robot, the robot arm, the line tracer, and the maze explorer.
+- **Lab home** (default): a hero with a start button and one card per lab. All five labs are playable: the driving robot, the robot arm, the line tracer, the maze explorer, and the drawing robot.
 - **Driving robot**: the original simulator, opened from the start button or its card.
 - **Robot arm**: a 3-joint arm lab (`arm.js`), opened from its card.
 - **Line tracer**: a two-wheel robot with floor sensors (`line.js`), opened from its card.
 - **Maze explorer**: a robot that moves cell by cell through a random maze (`maze.js`), opened from its card.
+- **Drawing robot**: a pen robot that leaves a line wherever it goes (`draw.js`), opened from its card.
 - **My page** and **admin**, from the header.
 
 Pages switch through `history.state`, so the address bar always stays at `/`; reloading returns to the lab home.
@@ -110,6 +111,29 @@ ROS 2 mode subscribes to `LaserScan` on `/scan` (`msg.ranges` is `[right, front,
 Maze blocks: 출구에 도착할 때까지 반복, 만약 [왼쪽/앞/오른쪽]이 뚫려 있으면 / 아니면 / 끝, 앞으로 N칸, 왼쪽으로 돌기, 오른쪽으로 돌기, plus 반복, 기다리기, and 로그 출력.
 
 All three examples use the right-hand rule and get out of every maze, usually in about 30 s (under 55 s in the worst case seen). Maze runs have their own leaderboard (`lab=maze`), scored as a time trial: `max(0, round(10,000 - seconds × 100 - bumps × 500))`. AI tips use a maze-specific prompt with the cell, heading, last sensor readings, and cells visited.
+
+## Drawing robot lab
+
+A free-drawing lab in the style of turtle graphics: the robot carries a pen and leaves a line wherever it moves while the pen is down. There is no mission, time trial, or leaderboard. The paper is the 900 × 540 canvas with a 50 px grid; the robot starts at (450, 270) facing right. **새 종이** clears the paper, **이전 그림 위에 이어 그리기** keeps the old lines for the next run, and **그림 저장** downloads the lines on the paper (without the grid and robot) as a 1800 × 1080 PNG. Runs stop after 120 seconds; whatever was drawn stays.
+
+Python mode (`pen`):
+
+| Command | Behavior |
+| --- | --- |
+| `pen.forward(px)` / `pen.backward(px)` | Moves straight, drawing if the pen is down |
+| `pen.left(deg)` / `pen.right(deg)` | Turns in place |
+| `pen.goto(x, y)` | Moves straight to a point without changing heading (also accepts a tuple or `x=`, `y=`) |
+| `pen.circle(radius, extent=360)` | Draws a circle or arc turning left (right with a negative radius), like turtle |
+| `pen.up()` / `pen.down()` / `pen.is_down()` | Lifts or lowers the pen |
+| `pen.color(c)` / `pen.width(px)` | Any CSS color (`"red"`, `"#ff8800"`) or `r, g, b` (0–255); width 1–40 px |
+| `pen.speed(level)` | 1 (60 px/s, 90°/s) to 10 (600 px/s, 900°/s); 0 draws instantly. Default 5 |
+| `pen.position()` / `pen.heading()` / `pen.clear()` | `(x, y, heading)` with heading clockwise from right / heading only / erases the paper |
+
+ROS 2 mode follows turtlesim, in px with the y axis up: publish `Twist` on `/turtle1/cmd_vel` (`linear.x` px/s up to 600, `angular.z` rad/s up to 12, positive turns left; the last velocity keeps going), subscribe to `turtlesim/Pose` on `/turtle1/pose` (`x`, `y`, `theta`, velocities), and call the `SetPen` (`/turtle1/set_pen`: `r`, `g`, `b`, `width`, `off`) and `TeleportAbsolute` (`/turtle1/teleport_absolute`: `x`, `y`, `theta`; draws if the pen is on, as in turtlesim) services with `call` or `call_async`. `rclpy.spin` ends on `rclpy.shutdown()` or once the robot has stood still for 3 seconds after its first command.
+
+Drawing blocks: 앞으로 (px, negative goes back), 왼쪽으로 돌기 / 오른쪽으로 돌기 (degrees), 원 그리기 (radius), 위치로 이동 (x, y), 펜 올리기 / 펜 내리기, 펜 색 (eight colors), 펜 굵기, 속도 (0–10), plus 반복 · 끝, 기다리기, and 로그 출력.
+
+The examples draw a flower of 18 rotated squares with a circle (Python, about 23 s), a color-changing spiral (ROS 2, about 13 s), and a star with a circle (blocks, about 4 s).
 
 ## Robot control languages
 
