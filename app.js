@@ -298,9 +298,7 @@ loginButton.addEventListener("click", async function () {
 async function openMypage(setup = false, navigate = true) {
   if (!currentUser) { loginDialog.showModal(); return; }
   if (navigate && currentPage() !== "mypage") history.pushState({ page: "mypage", fromPage: true }, "", location.pathname);
-  simulatorPage.hidden = true;
-  adminPage.hidden = true;
-  mypagePage.hidden = false;
+  showPage("mypage");
   nicknameInput.value = currentUser.nickname || currentUser.login;
   document.getElementById("profileAccount").textContent = PROVIDER_LABELS[currentUser.provider] + " 계정 · " + currentUser.login;
   profileMessage.textContent = setup ? "리더보드에 표시할 닉네임을 먼저 설정해 주세요." : "닉네임은 리더보드와 실행 기록에 표시됩니다.";
@@ -310,8 +308,25 @@ async function openMypage(setup = false, navigate = true) {
 // Pages live in history.state only, so the address bar always stays at the site root.
 function currentPage() {
   const page = history.state && history.state.page;
-  return page === "mypage" || page === "admin" ? page : "home";
+  return ["mypage", "admin", "drive"].includes(page) ? page : "home";
 }
+const landingPage = document.getElementById("landingPage");
+// Show exactly one page; "home" is the lab landing page, "drive" the driving simulator.
+function showPage(name) {
+  landingPage.hidden = name !== "home";
+  simulatorPage.hidden = name !== "drive";
+  mypagePage.hidden = name !== "mypage";
+  adminPage.hidden = name !== "admin";
+  if (name === "drive") requestAnimationFrame(resize);
+}
+function openLab(lab) {
+  if (lab !== "drive") return;
+  if (currentPage() !== "drive") history.pushState({ page: "drive" }, "", location.pathname);
+  showPage("drive");
+  scrollTo(0, 0);
+}
+document.querySelector("[data-scroll-labs]").addEventListener("click", () => document.getElementById("labs").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
+document.querySelectorAll("[data-open-lab]").forEach(button => button.addEventListener("click", () => openLab(button.dataset.openLab)));
 // Old bookmarks such as /#mypage still open the page once, then the hash is dropped.
 if (location.hash === "#mypage" || location.hash === "#admin") history.replaceState({ page: location.hash.slice(1) }, "", location.pathname + location.search);
 else if (location.hash) history.replaceState(history.state, "", location.pathname + location.search);
@@ -319,15 +334,13 @@ else if (location.hash) history.replaceState(history.state, "", location.pathnam
 function routeFromLocation() {
   const page = currentPage();
   if (page === "admin") {
-    if (currentUser?.isAdmin) { simulatorPage.hidden = true; mypagePage.hidden = true; adminPage.hidden = false; loadAdminOverview(); }
-    else { history.replaceState({ page: "home" }, "", location.pathname); simulatorPage.hidden = false; mypagePage.hidden = true; adminPage.hidden = true; if (!currentUser) loginDialog.showModal(); }
+    if (currentUser?.isAdmin) { showPage("admin"); loadAdminOverview(); }
+    else { history.replaceState({ page: "home" }, "", location.pathname); showPage("home"); if (!currentUser) loginDialog.showModal(); }
   } else if (page === "mypage") {
     if (currentUser) openMypage(false, false);
-    else { history.replaceState({ page: "home" }, "", location.pathname); simulatorPage.hidden = false; mypagePage.hidden = true; adminPage.hidden = true; loginDialog.showModal(); }
+    else { history.replaceState({ page: "home" }, "", location.pathname); showPage("home"); loginDialog.showModal(); }
   } else {
-    simulatorPage.hidden = false;
-    mypagePage.hidden = true;
-    adminPage.hidden = true;
+    showPage(page);
   }
 }
 window.addEventListener("popstate", routeFromLocation);

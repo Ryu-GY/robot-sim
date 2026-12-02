@@ -26,6 +26,14 @@ Open http://localhost:8000. The frontend talks to the local API at http://localh
 
 The Render free web service can spin down when idle. The free Postgres database expires 30 days after creation; it becomes inaccessible unless upgraded, and Render deletes it after the additional 14-day grace period. Export any leaderboard data you want to keep before expiration.
 
+## Pages
+
+- **Lab home** (default): a hero with a start button and one card per lab. The driving robot is playable; robot arm, line tracer, and maze explorer cards are placeholders marked 준비 중.
+- **Driving robot**: the existing simulator, opened from the start button or its card.
+- **My page** and **admin**, from the header.
+
+Pages switch through `history.state`, so the address bar always stays at `/`; reloading returns to the lab home.
+
 ## Robot control languages
 
 - Python is selected by default; the menu lists Python, ROS 2, then block coding.
