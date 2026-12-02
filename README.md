@@ -28,9 +28,10 @@ The Render free web service can spin down when idle. The free Postgres database 
 
 ## Pages
 
-- **Lab home** (default): a hero with a start button and one card per lab. The driving robot and the robot arm are playable; line tracer and maze explorer cards are placeholders marked 준비 중.
+- **Lab home** (default): a hero with a start button and one card per lab. The driving robot, the robot arm, and the line tracer are playable; the maze explorer card is a placeholder marked 준비 중.
 - **Driving robot**: the original simulator, opened from the start button or its card.
 - **Robot arm**: a 3-joint arm lab (`arm.js`), opened from its card.
+- **Line tracer**: a two-wheel robot with floor sensors (`line.js`), opened from its card.
 - **My page** and **admin**, from the header.
 
 Pages switch through `history.state`, so the address bar always stays at `/`; reloading returns to the lab home.
@@ -65,6 +66,27 @@ Joints move together with an eased motion. Touching the floor or the wall stops 
 Arm blocks: 상자 위로 (height), 목표 구역 위로 (height), 그 자리에서 높이, 좌표로 이동 (x, y, z), 관절 (base, shoulder, elbow), 집기, 놓기, plus 반복/끝, 기다리기, and 로그 출력.
 
 Arm runs have their own leaderboard (`lab=arm`), scored as `max(0, round(10,000 - joint_travel_deg × 2 - seconds × 15 - collisions × 1,500))`, and the same three-failure AI tips as the driving robot, with an arm-specific prompt.
+
+## Line tracer lab
+
+A top-down two-wheel robot (wheels 50 px apart) with five floor sensors 24 px ahead of its center, 13 px apart. Each sensor reads 0.0 on the white floor up to 1.0 over the middle of the 16 px black line. The mission is one full lap of a closed track; **새 트랙** draws a new random loop (a smooth polar curve, so it never crosses itself, with no turn tighter than a 70 px radius). Only distance followed along the line counts toward the lap, so shortcuts do not. Leaving the line by more than 40 px counts one 선 이탈. Wheel speeds are clamped to ±300 px/s and keep running between commands, like real motors.
+
+Python mode (`line`):
+
+| Command | Behavior |
+| --- | --- |
+| `line.drive(left, right, seconds=0.05)` | Sets both wheel speeds in px/s and runs that long (0.01–2 s). A faster left wheel turns right |
+| `line.sensors()` | Five readings, left edge to right edge |
+| `line.stop()` | Sets both wheels to 0 |
+| `line.position()` | `(x, y, heading)` in screen coordinates; heading 0° points right, clockwise positive |
+| `line.progress()` / `line.finished()` | Lap fraction 0–1 / whether the lap is complete |
+| `time.sleep(sec)` / `line.wait(ms)` | Waits while the wheels keep their speed |
+
+ROS 2 mode publishes `Twist` on `/cmd_vel` (`linear.x` px/s, `angular.z` rad/s, positive turns left; converted to wheel speeds with the 50 px wheel base) and subscribes to `Float32MultiArray` on `/line_sensors` (`msg.data`, left to right) and `Odometry` on `/odom` (y axis up). `rclpy.spin` runs in 0.05 s steps and ends after the lap.
+
+Line blocks: 한 바퀴 돌 때까지 반복, 만약 [센서]가 선 위면 (reading ≥ 0.5) / 아니면 / 끝, 바퀴 속도 (left, right, seconds), 멈추기, plus 반복, 기다리기, and 로그 출력.
+
+All three examples (a P controller in Python and ROS 2, a two-sensor bang-bang in blocks) finish a lap in about 12–16 s on random tracks. Line runs have their own leaderboard (`lab=line`), scored as a time trial: `max(0, round(10,000 - seconds × 120 - off_track × 1,000))`. AI tips use a line-specific prompt with the last sensor readings, lap progress, and distance from the line.
 
 ## Robot control languages
 
@@ -135,7 +157,7 @@ After three failed runs in a row (an error, a run that ends away from the batter
 
 ## Leaderboard score
 
-Runs are stored with a `lab` column (`drive` or `arm`); each lab has its own leaderboard and the driving robot's history shows only driving runs. Only successful runs can appear on a leaderboard. The driving robot's score is `max(0, round(10,000 - distance_px × 1.2 - scored_time_seconds × 10 - collisions × 1,500))`. While the robot is moving or turning, `scored_time` accumulates elapsed time multiplied by the current simulation speed. This normalizes the playback-speed control: the same route at 0.5× or 2× receives the same time component. Wait and other non-motion time remains unscaled.
+Runs are stored with a `lab` column (`drive`, `arm`, or `line`); each lab has its own leaderboard and the driving robot's history shows only driving runs. Only successful runs can appear on a leaderboard. The driving robot's score is `max(0, round(10,000 - distance_px × 1.2 - scored_time_seconds × 10 - collisions × 1,500))`. While the robot is moving or turning, `scored_time` accumulates elapsed time multiplied by the current simulation speed. This normalizes the playback-speed control: the same route at 0.5× or 2× receives the same time component. Wait and other non-motion time remains unscaled.
 
 ## Theme color palettes
 

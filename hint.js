@@ -34,6 +34,18 @@ const ARM_RULES = [
   "- 실행은 60초가 지나면 자동으로 멈춰."
 ].join("\n");
 
+const LINE_RULES = [
+  "시뮬레이터 규칙 (라인 트레이서):",
+  "- 무대는 가로 900px, 세로 540px이고 (0, 0)은 왼쪽 위야. x는 오른쪽, y는 아래로 커져. 흰 바닥 위에 두께 16px 검은 선으로 된 닫힌 곡선 트랙이 있고, 로봇은 START에서 선 방향을 보고 출발해.",
+  "- 로봇은 두 바퀴(간격 50px)로 움직여. 왼쪽 바퀴가 빠르면 오른쪽으로, 오른쪽 바퀴가 빠르면 왼쪽으로 돌아. 바퀴 속도는 -300~300px/s로 잘리고, 마지막 속도가 계속 유지돼.",
+  "- 바닥 센서 5개가 로봇 중심에서 앞으로 24px, 좌우 13px 간격으로 [왼쪽 끝, 왼쪽, 가운데, 오른쪽, 오른쪽 끝] 순서로 있어. 값은 0.0(흰 바닥)~1.0(선 한가운데)이야.",
+  "- 미션: 선을 따라 트랙을 한 바퀴 돌기. 선을 따라간 거리만 진행률로 쳐서 지름길은 안 돼. 로봇 중심이 선에서 40px 넘게 떨어지면 '선 이탈'로 1회 기록돼.",
+  "- Python 모드: line.sensors()는 센서 5개 리스트, line.drive(left, right)는 그 속도로 0.05초 달리고(세 번째 값으로 0.01~2초 지정 가능), line.stop(), line.position()은 (x, y, 각도), line.progress()는 0~1, line.finished()는 완주 여부야.",
+  "- ROS 2 모드: create_publisher(Twist, '/cmd_vel', 10)으로 linear.x(px/s)와 angular.z(rad/s, 양수가 왼쪽 회전)를 보내고, create_subscription(Float32MultiArray, '/line_sensors', cb, 10)의 msg.data로 센서 5개를 받아. /odom(Odometry)도 구독할 수 있어. rclpy.spin은 0.05초마다 콜백을 부르고 한 바퀴를 돌면 끝나.",
+  "- 블록 모드: 한 바퀴 돌 때까지 반복, 만약 [센서]가 선 위면(값 0.5 이상)/아니면/끝, 바퀴 속도(왼쪽, 오른쪽, 초), 멈추기, 반복, 기다리기 블록을 써.",
+  "- 실행은 60초가 지나면 자동으로 멈춰."
+].join("\n");
+
 const ANSWER_RULES = [
   "- 한국어 '~해요' 체로, 4문장 이내로 써.",
   "- 첫 문장은 가장 가능성 높은 실패 원인 하나를 숫자(좌표, 거리, 각도)를 들어 구체적으로 짚어.",
@@ -43,7 +55,7 @@ const ANSWER_RULES = [
 ].join("\n");
 
 function systemPrompt(lab) {
-  return [INTRO, lab === "arm" ? ARM_RULES : DRIVE_RULES, "답변 규칙:\n" + ANSWER_RULES].join("\n\n");
+  return [INTRO, lab === "arm" ? ARM_RULES : lab === "line" ? LINE_RULES : DRIVE_RULES, "답변 규칙:\n" + ANSWER_RULES].join("\n\n");
 }
 
 let client = null;
@@ -59,6 +71,7 @@ function hintsEnabled() {
 
 const clampText = (value, max) => String(value == null ? "" : value).slice(0, max);
 const finite = (value, fallback = 0) => (Number.isFinite(Number(value)) ? Math.round(Number(value) * 10) / 10 : fallback);
+const fine = value => (Number.isFinite(Number(value)) ? Math.round(Number(value) * 100) / 100 : 0);
 
 // Validate and trim what the browser sent so the prompt stays small and predictable.
 function normalizeHintRequest(body) {
@@ -68,13 +81,23 @@ function normalizeHintRequest(body) {
   const scene = body.scene && typeof body.scene === "object" ? body.scene : {};
   const blocks = Array.isArray(body.blocks) ? body.blocks.slice(0, MAX_BLOCKS).map(block => ({
     name: clampText(block && block.name, 20),
-    value: Array.isArray(block && block.values) ? block.values.slice(0, 3).map(value => finite(value)).join(", ") : typeof (block && block.value) === "number" ? finite(block.value) : clampText(block && block.value, 60),
+    value: Array.isArray(block && block.values) ? block.values.slice(0, 3).map(value => fine(value)).join(", ") : typeof (block && block.value) === "number" ? finite(block.value) : clampText(block && block.value, 60),
     ...(block && block.sensor !== undefined ? { sensor: finite(block.sensor) } : {})
   })) : [];
   const code = clampText(body.code, MAX_CODE);
   if (language === "blocks" ? !blocks.length : !code.trim()) throw new RangeError("분석할 코드가 없어요.");
   const point = value => ({ x: finite(value && value.x), y: finite(value && value.y) });
-  const lab = body.lab === "arm" ? "arm" : "drive";
+  const lab = ["arm", "line"].includes(body.lab) ? body.lab : "drive";
+  const lineInfo = scene.line && typeof scene.line === "object" ? scene.line : {};
+  const lineScene = {
+    start: point(scene.start),
+    robot: { ...point(scene.robot), angle: finite(scene.robot && scene.robot.angle) },
+    progress: Math.max(0, Math.min(1, fine(lineInfo.progress))),
+    sensors: (Array.isArray(lineInfo.sensors) ? lineInfo.sensors : []).slice(0, 5).map(value => fine(value)),
+    length: finite(lineInfo.length),
+    offTrack: lineInfo.offTrack === true,
+    distanceToLine: finite(lineInfo.distanceToLine)
+  };
   const arm = scene.arm && typeof scene.arm === "object" ? scene.arm : {};
   const point3 = value => ({ ...point(value), z: finite(value && value.z) });
   const armScene = {
@@ -98,7 +121,7 @@ function normalizeHintRequest(body) {
       seconds: finite(outcome.seconds),
       logs: (Array.isArray(outcome.logs) ? outcome.logs : []).slice(-MAX_LOG_LINES).map(line => clampText(line, 200))
     },
-    scene: lab === "arm" ? armScene : {
+    scene: lab === "arm" ? armScene : lab === "line" ? lineScene : {
       start: point(scene.start),
       goal: { ...point(scene.goal), r: finite(scene.goal && scene.goal.r, 27) },
       robot: { ...point(scene.robot), angle: finite(scene.robot && scene.robot.angle) },
@@ -109,6 +132,7 @@ function normalizeHintRequest(body) {
 
 function buildUserMessage(request) {
   if (request.lab === "arm") return buildArmMessage(request);
+  if (request.lab === "line") return buildLineMessage(request);
   const { scene, outcome } = request;
   const outcomeText = {
     error: "코드 실행 중 오류로 멈춤",
@@ -166,6 +190,40 @@ function buildArmMessage(request) {
     outcome.error ? "오류 메시지: " + outcome.error : "",
     "멈춘 자세: 관절 " + scene.angles.join("°, ") + "°, 집게 끝 (" + scene.tip.x + ", " + scene.tip.y + ", " + scene.tip.z + "), " + (scene.holding ? "상자를 잡은 상태" : "상자를 잡지 않은 상태"),
     "관절 이동량 " + outcome.distancePx + "°, 경과 " + outcome.seconds + "초, 충돌 " + outcome.collisions + "회",
+    "",
+    "<code>",
+    program,
+    "</code>",
+    "",
+    "<logs>",
+    outcome.logs.join("\n"),
+    "</logs>"
+  ].filter(line => line !== "").join("\n");
+}
+
+function buildLineMessage(request) {
+  const { scene, outcome } = request;
+  const outcomeText = {
+    error: "코드 실행 중 오류로 멈춤",
+    incomplete: "코드는 끝까지 실행됐지만 한 바퀴를 다 돌지 못함",
+    timeout: "60초 제한에 걸려 자동으로 멈춤"
+  }[outcome.kind];
+  const program = request.language === "blocks"
+    ? request.blocks.map((block, i) => (i + 1) + ". " + block.name + (block.value !== "" ? " " + block.value : "") + (block.sensor !== undefined ? " (센서 " + block.sensor + ")" : "")).join("\n")
+    : request.code;
+  return [
+    "실험: 라인 트레이서",
+    "연속 실패 횟수: " + request.failures + "번",
+    "언어: " + { python: "Python", ros2: "ROS 2 (Python 문법)", blocks: "블록 코딩" }[request.language],
+    "",
+    "트랙: 한 바퀴 " + scene.length + "px, START (" + scene.start.x + ", " + scene.start.y + ")",
+    "",
+    "마지막 실행 결과: " + outcomeText,
+    outcome.error ? "오류 메시지: " + outcome.error : "",
+    "진행률: " + Math.round(scene.progress * 100) + "%",
+    "멈춘 위치: (" + scene.robot.x + ", " + scene.robot.y + "), 방향 " + scene.robot.angle + "° (0°=오른쪽, 시계 방향 +), 선까지 " + scene.distanceToLine + "px" + (scene.offTrack ? ", 선을 벗어난 상태" : ""),
+    "마지막 센서 값 [왼쪽 끝, 왼쪽, 가운데, 오른쪽, 오른쪽 끝]: [" + scene.sensors.join(", ") + "]",
+    "주행 거리 " + outcome.distancePx + "px, 경과 " + outcome.seconds + "초, 선 이탈 " + outcome.collisions + "회",
     "",
     "<code>",
     program,

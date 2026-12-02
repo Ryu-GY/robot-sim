@@ -309,10 +309,11 @@ async function openMypage(setup = false, navigate = true) {
 // Pages live in history.state only, so the address bar always stays at the site root.
 function currentPage() {
   const page = history.state && history.state.page;
-  return ["mypage", "admin", "drive", "arm"].includes(page) ? page : "home";
+  return ["mypage", "admin", "drive", "arm", "line"].includes(page) ? page : "home";
 }
 const landingPage = document.getElementById("landingPage");
 const armPage = document.getElementById("armPage");
+const linePage = document.getElementById("linePage");
 // Show exactly one page; "home" is the lab landing page, "drive" the driving simulator.
 function showPage(name) {
   landingPage.hidden = name !== "home";
@@ -320,11 +321,13 @@ function showPage(name) {
   mypagePage.hidden = name !== "mypage";
   adminPage.hidden = name !== "admin";
   armPage.hidden = name !== "arm";
+  linePage.hidden = name !== "line";
   if (name === "drive") { loadDriveImages(); requestAnimationFrame(resize); }
   if (name === "arm" && window.armLab) window.armLab.show();
+  if (name === "line" && window.lineLab) window.lineLab.show();
 }
 function openLab(lab) {
-  if (lab !== "drive" && lab !== "arm") return;
+  if (!["drive", "arm", "line"].includes(lab)) return;
   if (currentPage() !== lab) history.pushState({ page: lab }, "", location.pathname);
   showPage(lab);
   scrollTo(0, 0);
@@ -376,7 +379,7 @@ function renderMypageHistory(entries) {
     score.textContent = Number(entry.score).toLocaleString() + "점";
     const language = document.createElement("small");
     language.className = "lb-language";
-    language.textContent = (entry.lab === "arm" ? "로봇팔 · " : "주행 · ") + (LANGUAGE_LABELS[entry.language] || entry.language || "—");
+    language.textContent = ({ arm: "로봇팔 · ", line: "라인 트레이서 · " }[entry.lab] || "주행 · ") + (LANGUAGE_LABELS[entry.language] || entry.language || "—");
     row.append(stamp, language, result, score);
     mypageHistory.appendChild(row);
   });

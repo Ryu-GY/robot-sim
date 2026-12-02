@@ -642,6 +642,7 @@ function isPlainObject(value) {
 async function runProgram(source, robot, language, lab) {
   const ros = language === "ros2";
   const armLab = lab === "arm";
+  const lineLab = lab === "line";
   const program = parseProgram(source);
   if (!program.length) throw Error("실행할 코드가 없어요.");
   let steps = 0;
@@ -724,6 +725,32 @@ async function runProgram(source, robot, language, lab) {
     wait: async (args, line) => { await robot.wait(number(args[0], line, "wait()")); return null; },
     log: async args => { say(args); return null; }
   };
+  // Line tracer lab: wheel speeds keep running between calls, like real motors.
+  const lineState = () => robot.command("line_state", []);
+  const lineDrive = async (left, right, seconds, line) => {
+    try { return await robot.command("line_drive", [left, right, seconds]); }
+    catch (error) {
+      const message = error && error.message || String(error);
+      if (message === "Execution stopped") throw fatalError(message);
+      throw typedError("ValueError", line, message);
+    }
+  };
+  const lineApi = {
+    drive: async (args, line, kwargs) => {
+      const left = args.length > 0 ? args[0] : kwargs.left, right = args.length > 1 ? args[1] : kwargs.right;
+      if (left === undefined || right === undefined) throw typedError("TypeError", line, "drive()에는 왼쪽, 오른쪽 바퀴 속도 두 개가 필요해요. 예: line.drive(120, 120)");
+      const seconds = args.length > 2 ? args[2] : kwargs.seconds !== undefined ? kwargs.seconds : 0.05;
+      await lineDrive(number(left, line, "drive() 왼쪽 속도"), number(right, line, "drive() 오른쪽 속도"), number(seconds, line, "drive() 시간"), line);
+      return null;
+    },
+    stop: async () => { await robot.command("line_stop", []); return null; },
+    sensors: async () => (await lineState()).sensors.slice(),
+    position: async () => tuple((await lineState()).pose),
+    progress: async () => (await lineState()).progress,
+    finished: async () => Boolean((await lineState()).done),
+    wait: async (args, line) => { await robot.wait(number(args[0], line, "wait()")); return null; },
+    log: async args => { say(args); return null; }
+  };
   const sleep = async (args, line) => { await robot.wait(number(args[0], line, "sleep()") * 1000); return null; };
   const logOut = async args => { say(args); return null; };
   const logger = { info: logOut, warn: logOut, warning: logOut, error: logOut, debug: logOut };
@@ -800,6 +827,8 @@ async function runProgram(source, robot, language, lab) {
   const Point = msgClass("Point");
   Point.attrs.set("__init__", async (args, line, kwargs) => { ["x", "y", "z"].forEach(key => args[0].attrs.set(key, kwargs[key] ?? 0)); return null; });
   const JointState = msgClass("JointState");
+  const Float32MultiArray = msgClass("Float32MultiArray");
+  Float32MultiArray.attrs.set("__init__", async (args, line, kwargs) => { args[0].attrs.set("data", kwargs.data !== undefined ? kwargs.data : []); return null; });
   const MoveToRequest = new PyClass("Request", null, new Map(Object.entries({
     __init__: async (args, line, kwargs) => {
       args[0].attrs.set("x", kwargs.x ?? 0);
@@ -813,6 +842,7 @@ async function runProgram(source, robot, language, lab) {
   const armPoint = values => makeMsg("Point", { x: values[0], y: values[1], z: values[2] || 0 });
   const KNOWN_SUBSCRIPTIONS = armLab
     ? { "/joint_states": JointState, "/arm/box": Point, "/arm/target": Point, "/arm/tip": Point }
+    : lineLab ? { "/line_sensors": Float32MultiArray, "/odom": Odometry }
     : { "/scan": LaserScan, "/odom": Odometry };
   const ARM_PUBLISHERS = { "/arm/joint_commands": Float64MultiArray, "/arm/gripper": BoolMsg };
   async function armPublish(topic, msg, line) {
@@ -845,7 +875,7 @@ async function runProgram(source, robot, language, lab) {
     },
     create_subscription: async (args, line) => {
       const topic = topicName(args[2], line);
-      if (!KNOWN_SUBSCRIPTIONS[topic]) throw typedError("ValueError", line, armLab ? "구독할 수 있는 토픽은 /joint_states(JointState), /arm/box, /arm/target, /arm/tip(Point)이에요." : "구독할 수 있는 토픽은 /scan(LaserScan), /odom(Odometry)이에요.");
+      if (!KNOWN_SUBSCRIPTIONS[topic]) throw typedError("ValueError", line, armLab ? "구독할 수 있는 토픽은 /joint_states(JointState), /arm/box, /arm/target, /arm/tip(Point)이에요." : lineLab ? "구독할 수 있는 토픽은 /line_sensors(Float32MultiArray), /odom(Odometry)이에요." : "구독할 수 있는 토픽은 /scan(LaserScan), /odom(Odometry)이에요.");
       if (args[1] !== KNOWN_SUBSCRIPTIONS[topic]) throw typedError("TypeError", line, topic + " 토픽은 " + KNOWN_SUBSCRIPTIONS[topic].name + " 타입으로 구독해야 해요.");
       if (!isCallable(args[3])) throw typedError("TypeError", line, "create_subscription()의 세 번째 값은 콜백 함수여야 해요.");
       const subscription = { topic, callback: args[3] };
@@ -861,7 +891,7 @@ async function runProgram(source, robot, language, lab) {
       return makeMsg("Timer", { cancel: async () => { timer.cancelled = true; return null; } });
     },
     create_client: async (args, line) => {
-      if (!armLab || args[1] !== MoveTo || topicName(args[2], line) !== "/arm/move_to") throw typedError("ValueError", line, armLab ? "쓸 수 있는 서비스는 create_client(MoveTo, '/arm/move_to')예요." : "주행 로봇에는 서비스가 없어요.");
+      if (!armLab || args[1] !== MoveTo || topicName(args[2], line) !== "/arm/move_to") throw typedError("ValueError", line, armLab ? "쓸 수 있는 서비스는 create_client(MoveTo, '/arm/move_to')예요." : lineLab ? "라인 트레이서에는 서비스가 없어요. /cmd_vel로 속도를 보내 주세요." : "주행 로봇에는 서비스가 없어요.");
       const callService = async (request, at) => {
         if (!(request instanceof PyInstance) || request.cls !== MoveToRequest) throw typedError("TypeError", at, "MoveTo.Request()를 만들어서 넣어 주세요.");
         const field = key => number(request.attrs.get(key) ?? 0, at, "MoveTo.Request." + key);
@@ -912,8 +942,34 @@ async function runProgram(source, robot, language, lab) {
     else await robot.wait(dt * 1000);
   }
 
+  // Line tracer: /line_sensors and /odom go to subscribers, then /cmd_vel drives the two wheels for dt.
+  const LINE_WHEEL_BASE = 50;
+  async function lineRosStep(dt, line) {
+    tick(line);
+    if (rosState.subs.length) {
+      const st = await lineState();
+      const messages = {
+        "/line_sensors": () => makeMsg("Float32MultiArray", { data: st.sensors.slice() }),
+        "/odom": () => odomMsg({ x: st.pose[0], y: st.pose[1], a: st.pose[2] })
+      };
+      for (const sub of rosState.subs.slice()) await call(sub.callback, [messages[sub.topic]()], {}, line);
+    }
+    rosState.time += dt;
+    for (const timer of rosState.timers) {
+      let fired = 0;
+      while (!timer.cancelled && !rosState.shutdown && rosState.time + 1e-9 >= timer.next && fired++ < 20) {
+        timer.next += timer.period;
+        await call(timer.callback, [], {}, line);
+      }
+    }
+    if (rosState.shutdown) return;
+    const { v, w } = rosState.cmd;
+    await lineDrive(v - w * LINE_WHEEL_BASE / 2, v + w * LINE_WHEEL_BASE / 2, dt, line);
+  }
+
   async function rosStep(dt, line) {
     if (armLab) return armRosStep(dt, line);
+    if (lineLab) return lineRosStep(dt, line);
     tick(line);
     if (rosState.subs.some(sub => sub.topic === "/scan")) {
       const msg = scanMsg(await robot.sense());
@@ -949,8 +1005,8 @@ async function runProgram(source, robot, language, lab) {
       let warned = false;
       while (!rosState.shutdown) {
         await rosStep(SPIN_DT, line);
-        if (armLab ? (await armState()).done : await robot.atGoal()) {
-          say([armLab ? "상자를 목표 구역에 옮겨서 spin을 마쳤어요." : "목표에 도착해서 spin을 마쳤어요."]);
+        if (armLab ? (await armState()).done : lineLab ? (await lineState()).done : await robot.atGoal()) {
+          say([armLab ? "상자를 목표 구역에 옮겨서 spin을 마쳤어요." : lineLab ? "한 바퀴를 돌아서 spin을 마쳤어요." : "목표에 도착해서 spin을 마쳤어요."]);
           break;
         }
         if (!warned && !rosState.published && rosState.time >= 2) {
@@ -1140,6 +1196,15 @@ async function runProgram(source, robot, language, lab) {
           geometry_msgs: { msg: { Point } },
           arm_interfaces: { srv: { MoveTo } }
         }
+      : ros && lineLab
+      ? {
+          rclpy,
+          Node: NodeClass,
+          Twist, Vector3, Odometry, Float32MultiArray,
+          geometry_msgs: { msg: { Twist, Vector3 } },
+          std_msgs: { msg: { Float32MultiArray } },
+          nav_msgs: { msg: { Odometry } }
+        }
       : ros
       ? {
           rclpy,
@@ -1149,7 +1214,7 @@ async function runProgram(source, robot, language, lab) {
           sensor_msgs: { msg: { LaserScan } },
           nav_msgs: { msg: { Odometry } }
         }
-      : armLab ? { arm: armApi } : { robot: robotApi })
+      : armLab ? { arm: armApi } : lineLab ? { line: lineApi } : { robot: robotApi })
   }));
 
   async function sortItems(list, kwargs, line) {
@@ -1167,9 +1232,12 @@ async function runProgram(source, robot, language, lab) {
     if (builtins.has(name)) return builtins.get(name);
     if (armLab && ros && name === "arm") throw typedError("NameError", line, "ROS 2 모드에서는 arm 대신 /arm/joint_commands 토픽이나 /arm/move_to 서비스로 움직여요. '예제 불러오기'로 구조를 확인해 보세요.");
     if (armLab && name === "robot") throw typedError("NameError", line, "로봇팔 실험에서는 robot 대신 arm을 써요. 예: arm.move_to(x, y), arm.grab()");
+    if (lineLab && ros && name === "line") throw typedError("NameError", line, "ROS 2 모드에서는 line 대신 /line_sensors를 구독하고 /cmd_vel에 Twist를 보내서 움직여요. '예제 불러오기'로 구조를 확인해 보세요.");
+    if (lineLab && (name === "robot" || name === "arm")) throw typedError("NameError", line, ros ? "ROS 2 모드에서는 " + name + " 대신 /line_sensors를 구독하고 /cmd_vel에 Twist를 보내서 움직여요." : "라인 트레이서 실험에서는 " + name + " 대신 line을 써요. 예: line.sensors(), line.drive(120, 120)");
+    if (!lineLab && name === "line") throw typedError("NameError", line, "line은 라인 트레이서 실험에서 쓰는 명령이에요.");
     if (!armLab && name === "arm") throw typedError("NameError", line, "arm은 로봇팔 실험에서 쓰는 명령이에요. 주행 로봇은 robot.forward()처럼 써 주세요.");
     if (ros && name === "robot") throw typedError("NameError", line, "ROS 2 모드에서는 robot 대신 /cmd_vel 토픽에 Twist를 보내서 움직여요. '예제 불러오기'로 구조를 확인해 보세요.");
-    if (!ros && ["rclpy", "Node", "Twist", "LaserScan", "Odometry"].includes(name)) throw typedError("NameError", line, "'" + name + "'은(는) ROS 2 모드에서 쓸 수 있어요. Python 모드에서는 robot.forward() 같은 명령을 써 주세요.");
+    if (!ros && ["rclpy", "Node", "Twist", "LaserScan", "Odometry"].includes(name)) throw typedError("NameError", line, "'" + name + "'은(는) ROS 2 모드에서 쓸 수 있어요. Python 모드에서는 " + (lineLab ? "line.drive()" : armLab ? "arm.move_to()" : "robot.forward()") + " 같은 명령을 써 주세요.");
     throw typedError("NameError", line, "'" + name + "'이(가) 정의되지 않았어요.");
   };
   const setVar = (scope, name, value) => {
@@ -1776,6 +1844,56 @@ async function executeArmOperations(operations, robot) {
   }
 }
 
+const LINE_SENSOR_LABELS = ["왼쪽 끝", "왼쪽", "가운데", "오른쪽", "오른쪽 끝"];
+
+function parseLineBlock(block, at, index) {
+  const name = block && block.name;
+  if (name === "log") return { name, text: String(block.value ?? ""), index };
+  if (name === "wait") {
+    const ms = Number(block.value);
+    if (!Number.isFinite(ms) || ms < 0) throw Error(at + "의 값을 숫자로 입력해 주세요.");
+    return { name, values: [ms], index };
+  }
+  if (name === "lineStop") return { name, values: [], index };
+  if (name !== "lineDrive") throw Error(at + "은(는) 라인 트레이서에서 쓸 수 없는 블록이에요.");
+  const values = (Array.isArray(block.values) ? block.values : []).map(Number);
+  if (values.length !== 3 || !values.every(Number.isFinite)) throw Error(at + "의 값을 숫자로 입력해 주세요.");
+  if (values[2] < 0.01 || values[2] > 2) throw Error(at + ": 달리는 시간은 0.01초~2초 사이로 입력해 주세요.");
+  return { name, values, index };
+}
+
+async function executeLineOperations(operations, robot) {
+  for (const operation of operations) {
+    if (!active) throw Error("Execution stopped");
+    if (operation.name === "if") {
+      const value = (await robot.command("line_state", [])).sensors[operation.sensor];
+      await executeLineOperations(value >= 0.5 ? operation.then : operation.otherwise || [], robot);
+      continue;
+    }
+    if (operation.name === "repeat") {
+      for (let i = 0; i < operation.count; i++) await executeLineOperations(operation.body, robot);
+      continue;
+    }
+    if (operation.name === "untilGoal") {
+      for (let i = 0; !(await robot.command("line_state", [])).done; i++) {
+        if (i >= 5000) throw Error("5000번 반복해도 한 바퀴를 돌지 못해 멈췄어요.");
+        await executeLineOperations(operation.body, robot);
+      }
+      continue;
+    }
+    try {
+      const v = operation.values || [];
+      if (operation.name === "lineDrive") await robot.command("line_drive", v);
+      else if (operation.name === "lineStop") await robot.command("line_stop", []);
+      else if (operation.name === "wait") await robot.wait(v[0]);
+      else if (operation.name === "log") logArgs([operation.text]);
+    } catch (error) {
+      if (error && error.message === "Execution stopped") throw error;
+      throw Error((operation.index + 1) + "번째 블록: " + (error && error.message || error));
+    }
+  }
+}
+
 function parseBlocks(blocks, lab) {
   if (!Array.isArray(blocks) || blocks.length === 0) throw Error("블록을 하나 이상 추가해 주세요.");
   const root = [];
@@ -1785,7 +1903,19 @@ function parseBlocks(blocks, lab) {
     const top = stack[stack.length - 1];
     const name = block && block.name;
     if (lab === "arm" && (name === "ifNear" || name === "untilGoal" || name === "else")) throw Error(at + "은(는) 로봇팔에서 쓸 수 없는 블록이에요.");
-    if (name === "ifNear") {
+    if (lab === "line" && (name === "ifNear" || name === "untilGoal")) throw Error(at + "은(는) 라인 트레이서에서 쓸 수 없는 블록이에요.");
+    if (lab !== "line" && (name === "lineIf" || name === "untilLap")) throw Error(at + "은(는) 라인 트레이서에서만 쓸 수 있어요.");
+    if (name === "lineIf") {
+      const sensor = Number(block.sensor);
+      if (![0, 1, 2, 3, 4].includes(sensor)) throw Error(at + ": 센서를 골라 주세요.");
+      const node = { name: "if", sensor, then: [], otherwise: null, index };
+      top.list.push(node);
+      stack.push({ node, list: node.then });
+    } else if (name === "untilLap") {
+      const node = { name: "untilGoal", body: [], index };
+      top.list.push(node);
+      stack.push({ node, list: node.body });
+    } else if (name === "ifNear") {
       const sensor = Number(block.sensor);
       const limit = Number(block.value);
       if (![0, 1, 2, 3, 4].includes(sensor)) throw Error(at + ": 센서 방향을 골라 주세요.");
@@ -1811,7 +1941,7 @@ function parseBlocks(blocks, lab) {
       if (!top.node) throw Error(at + ": 짝이 되는 '만약'이나 '반복' 블록이 없는 '끝' 블록이에요.");
       stack.pop();
     } else {
-      top.list.push(lab === "arm" ? parseArmBlock(block, at, index) : parseSimpleBlock(block, at));
+      top.list.push(lab === "arm" ? parseArmBlock(block, at, index) : lab === "line" ? parseLineBlock(block, at, index) : parseSimpleBlock(block, at));
     }
   });
   if (stack.length > 1) throw Error((stack[stack.length - 1].node.index + 1) + "번째 블록을 닫는 '끝' 블록이 필요해요.");
@@ -1884,7 +2014,9 @@ onmessage = event => {
   };
   try {
     const execution = message.language === "blocks"
-      ? (message.lab === "arm" ? executeArmOperations(parseBlocks(message.blocks, "arm"), robot) : executeOperations(parseBlocks(message.blocks), robot))
+      ? (message.lab === "arm" ? executeArmOperations(parseBlocks(message.blocks, "arm"), robot)
+        : message.lab === "line" ? executeLineOperations(parseBlocks(message.blocks, "line"), robot)
+        : executeOperations(parseBlocks(message.blocks), robot))
       : runProgram(String(message.code || ""), robot, message.language, message.lab);
     Promise.resolve(execution).then(() => {
       active = false;

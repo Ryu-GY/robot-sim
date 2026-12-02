@@ -74,7 +74,7 @@ function normalizeLanguage(value) {
   return language;
 }
 
-const LABS = ["drive", "arm"];
+const LABS = ["drive", "arm", "line"];
 function normalizeLab(value, fallback = "drive") {
   if (value === undefined || value === null || value === "") return fallback;
   const lab = String(value).trim().toLowerCase();
@@ -82,11 +82,13 @@ function normalizeLab(value, fallback = "drive") {
   return lab;
 }
 
-// Score per lab: the driving robot penalizes path length in px, the arm penalizes total joint travel in degrees.
+// Score per lab: the driving robot penalizes path length in px, the arm penalizes total joint travel in degrees,
+// and the line tracer is a time trial where leaving the line costs extra.
 function runScore(lab, success, distance, durationMs, collisions) {
   if (!success) return 0;
   const seconds = durationMs / 1000;
   if (lab === "arm") return Math.max(0, Math.round(10000 - distance * 2 - seconds * 15 - collisions * 1500));
+  if (lab === "line") return Math.max(0, Math.round(10000 - seconds * 120 - collisions * 1000));
   return Math.max(0, Math.round(10000 - distance * 1.2 - seconds * 10 - collisions * 1500));
 }
 
