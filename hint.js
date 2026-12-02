@@ -1,9 +1,8 @@
-// AI coaching tips for repeated failed runs, generated with the Claude API.
-// The API key lives only on the server (ANTHROPIC_API_KEY); the browser never sees it.
-const AnthropicSDK = require("@anthropic-ai/sdk");
+// AI coaching tips for repeated failed runs, generated with the Gemini API.
+// The API key lives only on the server (GEMINI_API_KEY); the browser never sees it.
+const { GoogleGenAI, ApiError } = require("@google/genai");
 
-const Anthropic = AnthropicSDK.Anthropic || AnthropicSDK.default || AnthropicSDK;
-const HINT_MODEL = "claude-opus-5-5";
+const HINT_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const MAX_CODE = 8000;
 const MAX_LOG_LINES = 40;
 const MAX_BLOCKS = 200;
@@ -30,13 +29,13 @@ const SYSTEM_PROMPT = [
 
 let client = null;
 function hintClient() {
-  if (!process.env.ANTHROPIC_API_KEY) return null;
-  if (!client) client = new Anthropic({ maxRetries: 1, timeout: 60000 });
+  if (!process.env.GEMINI_API_KEY) return null;
+  if (!client) client = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
   return client;
 }
 
 function hintsEnabled() {
-  return Boolean(process.env.ANTHROPIC_API_KEY);
+  return Boolean(process.env.GEMINI_API_KEY);
 }
 
 const clampText = (value, max) => String(value == null ? "" : value).slice(0, max);
@@ -114,32 +113,28 @@ function buildUserMessage(request) {
 }
 
 async function requestHint(body) {
-  const anthropic = hintClient();
-  if (!anthropic) {
+  const ai = hintClient();
+  if (!ai) {
     const error = new Error("AI 조언이 아직 설정되지 않았어요.");
     error.status = 503;
     throw error;
   }
   const request = normalizeHintRequest(body);
-  const response = await anthropic.beta.messages.create({
+  const response = await ai.models.generateContent({
     model: HINT_MODEL,
-    max_tokens: 16000,
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
-    output_config: { effort: "low" },
-    system: SYSTEM_PROMPT,
-    messages: [{ role: "user", content: buildUserMessage(request) }]
+    contents: buildUserMessage(request),
+    config: {
+      systemInstruction: SYSTEM_PROMPT,
+      maxOutputTokens: 4096,
+      abortSignal: AbortSignal.timeout(60000)
+    }
   });
-  if (response.stop_reason === "refusal") {
+  if (response.promptFeedback && response.promptFeedback.blockReason) {
     const error = new Error("이번 실행은 AI 조언을 만들 수 없었어요.");
     error.status = 422;
     throw error;
   }
-  const text = response.content
-    .filter(block => block.type === "text")
-    .map(block => block.text)
-    .join("")
-    .trim();
+  const text = String(response.text || "").trim();
   if (!text) {
     const error = new Error("AI 조언을 만들지 못했어요. 잠시 후 다시 시도해 주세요.");
     error.status = 502;
@@ -150,10 +145,13 @@ async function requestHint(body) {
 
 // Map SDK failures to short messages the page can show without leaking details.
 function hintErrorStatus(error) {
-  if (error instanceof Anthropic.RateLimitError) return { status: 429, message: "AI 조언 요청이 많아요. 잠시 후 다시 시도해 주세요." };
-  if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) return { status: 503, message: "AI 조언 설정을 확인해야 해요." };
-  if (error instanceof Anthropic.APIConnectionError) return { status: 502, message: "AI 서버에 연결하지 못했어요." };
-  if (error instanceof Anthropic.APIError) return { status: 502, message: "AI 조언을 만들지 못했어요. 잠시 후 다시 시도해 주세요." };
+  if (error instanceof ApiError) {
+    if (error.status === 429) return { status: 429, message: "AI 조언 요청이 많아요. 잠시 후 다시 시도해 주세요." };
+    if (error.status === 400 || error.status === 401 || error.status === 403) return { status: 503, message: "AI 조언 설정을 확인해야 해요." };
+    return { status: 502, message: "AI 조언을 만들지 못했어요. 잠시 후 다시 시도해 주세요." };
+  }
+  if (error && (error.name === "AbortError" || error.name === "TimeoutError")) return { status: 504, message: "AI 조언이 너무 오래 걸려 멈췄어요. 다시 시도해 주세요." };
+  if (error instanceof TypeError && /fetch/i.test(error.message)) return { status: 502, message: "AI 서버에 연결하지 못했어요." };
   if (error instanceof RangeError) return { status: 400, message: error.message };
   if (error && error.status) return { status: error.status, message: error.message };
   return null;

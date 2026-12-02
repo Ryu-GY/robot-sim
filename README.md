@@ -77,10 +77,10 @@ The simulator draws a small walking tin-can robot from a transparent sprite atla
 
 After three failed runs in a row (an error, a run that ends away from the battery, or the 60-second limit), the page asks the API for a short coaching tip and shows it above the code editor. A success resets the streak, and the same code is not analyzed twice.
 
-- `POST /api/hint` (`hint.js`) sends the code or blocks, the run log, the stopping position, and the wall layout to Claude (`claude-opus-5-5`, low effort, server-side refusal fallback enabled). The prompt asks for the likely cause and a direction to fix it in Korean, without handing over a full solution.
-- Set `ANTHROPIC_API_KEY` on the Render service to turn it on. Without it, `/api/auth/me` reports `aiHints: false` and the page shows nothing.
+- `POST /api/hint` (`hint.js`) sends the code or blocks, the run log, the stopping position, and the wall layout to the Gemini API through the official `@google/genai` SDK. The default model is `gemini-3.5-flash-lite`; set `GEMINI_MODEL` to change it. The prompt asks for the likely cause and a direction to fix it in Korean, without handing over a full solution.
+- Set `GEMINI_API_KEY` (from Google AI Studio) on the Render service to turn it on. Without it, `/api/auth/me` reports `aiHints: false` and the page shows nothing.
 - Signed-in users only. Limits: 3 tips per minute and 20 per day per user, 300 per day for the whole service (in-memory, reset at UTC midnight or on restart).
-- Players' code and run logs are sent to the Anthropic API for analysis.
+- Players' code and run logs are sent to the Gemini API for analysis. On the free tier, Google may use that content to improve its products; a paid key avoids that.
 
 ## Leaderboard score
 

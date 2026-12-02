@@ -641,7 +641,7 @@ $("lbRefresh").addEventListener("click", refreshLeaderboard);
 initializeAuth();
 
 
-// ---- AI coaching: after 3 failed runs in a row, ask Claude why the last run failed ----
+// ---- AI coaching: after 3 failed runs in a row, ask the AI why the last run failed ----
 let afterRunPending = false;
 let aiHintsEnabled = false;
 let failStreak = 0;
@@ -712,7 +712,7 @@ async function requestAiHint(kind, error) {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || "AI 조언을 받지 못했어요.");
-    showAiHint("tip", data.tip, failStreak + "번 연속 실패 · Claude가 코드와 실행 결과를 분석했어요");
+    showAiHint("tip", data.tip, failStreak + "번 연속 실패 · AI가 코드와 실행 결과를 분석했어요");
   } catch (requestError) {
     lastHintKey = "";
     showAiHint("error", requestError.message || "AI 조언을 받지 못했어요.");

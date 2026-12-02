@@ -19,7 +19,7 @@ const HINT_DAILY_PER_USER = 20;
 const HINT_DAILY_TOTAL = 300;
 const hintUsage = { day: "", total: 0, users: new Map() };
 
-// Daily caps keep Claude API spend bounded; counters reset at UTC midnight or on restart.
+// Daily caps keep Gemini API usage (free-tier quota or spend) bounded; counters reset at UTC midnight or on restart.
 function takeHintQuota(userId) {
   const day = new Date().toISOString().slice(0, 10);
   if (hintUsage.day !== day) { hintUsage.day = day; hintUsage.total = 0; hintUsage.users.clear(); }
