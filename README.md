@@ -28,7 +28,8 @@ The Render free web service can spin down when idle. The free Postgres database 
 
 ## Robot control languages
 
-- ROS 2 is selected by default. It works like a real `rclpy` node: publish `Twist` velocities to `/cmd_vel`, subscribe to `/scan` and `/odom`, and run timers with `rclpy.spin()`. It is a browser-side imitation of the ROS 2 API, not a native ROS 2 runtime.
+- Python is selected by default; the menu lists Python, ROS 2, then block coding.
+- ROS 2 mode works like a real `rclpy` node: publish `Twist` velocities to `/cmd_vel`, subscribe to `/scan` and `/odom`, and run timers with `rclpy.spin()`. It is a browser-side imitation of the ROS 2 API, not a native ROS 2 runtime.
 - Python mode runs simple robot commands one after another (`robot.forward(px)`, `robot.turn(deg)`, ...). In block mode, drag command blocks from the themed palette into the workspace; drop them between blocks to build or reorder a command stack.
 - The editors start empty; the **예제 불러오기** button loads the example for the selected language.
 
