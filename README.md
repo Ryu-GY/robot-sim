@@ -154,7 +154,7 @@ After three failed runs in a row (an error, a run that ends away from the batter
 - Set `GEMINI_API_KEY` (from Google AI Studio) on the Render service to turn it on. Without it, `/api/auth/me` reports `aiHints: false` and the page shows nothing.
 - Gemini rejects calls from the Render server's region (Singapore) with `User location is not supported`, so production relays the call through `api/gemini.js`, a Vercel function pinned to `iad1` (US East). Render sends the prompt with a shared secret header; the function checks it, calls Gemini with its own key, and returns only the text. Set these to turn the relay on:
   - Vercel (Production): `GEMINI_API_KEY`, `HINT_PROXY_SECRET` (32+ random characters).
-  - Render: `HINT_PROXY_URL=https://robot-sim-psi.vercel.app/api/gemini` and the same `HINT_PROXY_SECRET`.
+  - Render: `HINT_PROXY_URL=https://robot-sim-psi.vercel.app/api/gemini.js` (the legacy `builds` config keeps the `.js` in the function path) and the same `HINT_PROXY_SECRET`.
   - Without `HINT_PROXY_URL`, the server calls Gemini directly with its own `GEMINI_API_KEY` (fine for local development).
 - Signed-in users only. Limits: 3 tips per minute and 20 per day per user, 300 per day for the whole service (in-memory, reset at UTC midnight or on restart).
 - Players' code and run logs are sent to the Gemini API for analysis. On the free tier, Google may use that content to improve its products; a paid key avoids that.
