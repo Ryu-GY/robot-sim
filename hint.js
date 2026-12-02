@@ -23,14 +23,14 @@ const DRIVE_RULES = [
 ].join("\n");
 
 const ARM_RULES = [
-  "시뮬레이터 규칙 (3관절 로봇팔):",
-  "- 옆에서 본 평면 로봇팔이야. 좌표는 px이고 원점은 받침대 아래 바닥, x는 오른쪽, y는 위쪽이야. 어깨 관절은 (0, 40)에 있어.",
-  "- 팔 길이는 어깨→팔꿈치 200, 팔꿈치→손목 170, 손목→집게 끝 60이야. 관절 각도는 도(°) 단위로 j1은 +x축에서 반시계 방향, j2·j3은 앞 마디 기준 상대 각도야. 범위는 j1 0~180, j2·j3 -160~160.",
-  "- 미션: 왼쪽 바닥의 상자(한 변 30, 중심 y=15)를 집어서 가운데 벽(x 80~124, 높이 120)을 넘겨 오른쪽 목표 구역(너비 90) 안 바닥에 내려놓기.",
-  "- 집게 끝이 상자 중심에서 22px 안에 있을 때 grab하면 잡혀. 바닥(y<4)이나 벽에 팔·상자가 닿으면 그 동작이 멈추고 충돌로 기록돼.",
-  "- Python 모드: arm.move_to(x, y, angle=-90)는 역기구학으로 집게 끝을 옮겨(닿을 수 없으면 ValueError), arm.move_joints(j1, j2, j3), arm.rotate(관절, 각도), arm.grab(), arm.release(), arm.box_position(), arm.target_position(), arm.done()을 써.",
-  "- ROS 2 모드: '/arm/joint_commands'에 Float64MultiArray(data=[j1, j2, j3] 라디안)를 보내면 관절이 그 각도로 따라가고, '/arm/gripper'에 Bool(True=집기)을 보내. '/arm/move_to' 서비스(MoveTo, Request의 x, y, angle 라디안)로 좌표 이동을 하고, '/joint_states', '/arm/box', '/arm/target', '/arm/tip'을 구독해. rclpy.spin은 상자가 목표 구역에 들어가면 끝나.",
-  "- 블록 모드: 상자 위로(높이), 목표 구역 위로(높이), 그 자리에서 높이, 좌표로 이동, 관절 각도, 집기, 놓기, 반복, 기다리기 블록을 위에서 아래로 실행해.",
+  "시뮬레이터 규칙 (3D 3관절 로봇팔):",
+  "- 3D 작업대야. 좌표는 px이고 ROS처럼 원점은 받침대 아래 바닥, x는 오른쪽, y는 안쪽(화면 뒤), z는 위쪽(높이)이야. 어깨 관절은 높이 z=40에 있어.",
+  "- 관절은 j1 받침대 회전(위에서 볼 때 +x축에서 +y축 쪽으로 반시계, -180~180°), j2 어깨(수평에서 위로, -10~190°), j3 팔꿈치(앞 마디 기준, -160~160°)이고, 손목은 집게가 항상 아래를 보도록 자동으로 맞춰져. 팔 길이는 어깨→팔꿈치 200, 팔꿈치→손목 170, 손목→집게 끝 60(아래로)이야.",
+  "- 미션: 왼쪽 뒤 바닥의 상자(한 변 30, 중심 z=15)를 집어서, 받침대 뒤쪽 벽(x -22~22, y 120~280, 높이 120)을 넘겨 오른쪽 뒤 목표 패드(90×90) 위에 내려놓기. 받침대를 돌려 옮길 때 상자 바닥이 120보다 높아야 해.",
+  "- 집게 끝이 상자 중심에서 22px 안에 있을 때 grab하면 잡혀. 바닥(z<4)이나 벽에 팔·상자가 닿으면 그 동작이 멈추고 충돌로 기록돼.",
+  "- Python 모드: arm.move_to(x, y, z)는 역기구학으로 집게 끝을 옮겨(닿을 수 없으면 ValueError), arm.move_joints(j1, j2, j3), arm.rotate(관절, 각도), arm.grab(), arm.release(), arm.box_position()과 arm.target_position()은 (x, y, z), arm.done()을 써.",
+  "- ROS 2 모드: '/arm/joint_commands'에 Float64MultiArray(data=[j1, j2, j3] 라디안)를 보내면 관절이 따라가고, '/arm/gripper'에 Bool(True=집기)을 보내. '/arm/move_to' 서비스(MoveTo, Request의 x, y, z)로 좌표 이동을 하고, '/joint_states'(base, shoulder, elbow), '/arm/box', '/arm/target', '/arm/tip'(Point x, y, z)을 구독해. rclpy.spin은 상자가 목표 패드에 놓이면 끝나.",
+  "- 블록 모드: 상자 위로(높이), 목표 구역 위로(높이), 그 자리에서 높이, 좌표로 이동(x, y, z), 관절(받침대, 어깨, 팔꿈치), 집기, 놓기, 반복, 기다리기 블록을 위에서 아래로 실행해.",
   "- 실행은 60초가 지나면 자동으로 멈춰."
 ].join("\n");
 
@@ -76,11 +76,12 @@ function normalizeHintRequest(body) {
   const point = value => ({ x: finite(value && value.x), y: finite(value && value.y) });
   const lab = body.lab === "arm" ? "arm" : "drive";
   const arm = scene.arm && typeof scene.arm === "object" ? scene.arm : {};
+  const point3 = value => ({ ...point(value), z: finite(value && value.z) });
   const armScene = {
-    box: point(scene.box),
+    box: point3(scene.box),
     target: point(scene.target),
     angles: (Array.isArray(arm.angles) ? arm.angles : []).slice(0, 3).map(value => finite(value)),
-    tip: point(arm.tip),
+    tip: point3(arm.tip),
     holding: arm.holding === true
   };
   return {
@@ -153,17 +154,17 @@ function buildArmMessage(request) {
     ? request.blocks.map((block, i) => (i + 1) + ". " + block.name + (block.value !== "" ? " " + block.value : "")).join("\n")
     : request.code;
   return [
-    "실험: 3관절 로봇팔",
+    "실험: 3D 3관절 로봇팔",
     "연속 실패 횟수: " + request.failures + "번",
     "언어: " + { python: "Python", ros2: "ROS 2 (Python 문법)", blocks: "블록 코딩" }[request.language],
     "",
     "작업대:",
-    "상자 중심: (" + scene.box.x + ", " + scene.box.y + ")",
-    "목표 구역 중심: x " + scene.target.x + " (너비 90, 바닥)",
+    "상자 중심: (" + scene.box.x + ", " + scene.box.y + ", " + scene.box.z + ")",
+    "목표 패드 중심: (" + scene.target.x + ", " + scene.target.y + ", 0), 90×90",
     "",
     "마지막 실행 결과: " + outcomeText,
     outcome.error ? "오류 메시지: " + outcome.error : "",
-    "멈춘 자세: 관절 " + scene.angles.join("°, ") + "°, 집게 끝 (" + scene.tip.x + ", " + scene.tip.y + "), " + (scene.holding ? "상자를 잡은 상태" : "상자를 잡지 않은 상태"),
+    "멈춘 자세: 관절 " + scene.angles.join("°, ") + "°, 집게 끝 (" + scene.tip.x + ", " + scene.tip.y + ", " + scene.tip.z + "), " + (scene.holding ? "상자를 잡은 상태" : "상자를 잡지 않은 상태"),
     "관절 이동량 " + outcome.distancePx + "°, 경과 " + outcome.seconds + "초, 충돌 " + outcome.collisions + "회",
     "",
     "<code>",

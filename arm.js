@@ -1,13 +1,15 @@
-// RoboScript robot arm lab: a planar 3-joint arm that picks up a box and places it in a target zone.
-// World coordinates: origin on the floor below the base pivot, x to the right, y up, in px.
+// RoboScript robot arm lab: a 3D arm (base yaw, shoulder, elbow; the wrist keeps the gripper pointing down)
+// that picks up a box and places it on a target pad. World coordinates follow ROS: origin on the floor
+// below the base, x to the right, y away from the viewer, z up, in px.
 (() => {
-  const W = 900, H = 540, ORIGIN_X = 450, FLOOR_Y = 500;
-  const PIVOT_Y = 40;
-  const LINKS = [200, 170, 60];
-  const LIMITS = [[0, 180], [-160, 160], [-160, 160]];
-  const REST = [90, -90, -90];
-  const BOX = 30, ZONE_W = 90, GRAB_DIST = 22;
-  const OBSTACLE = { x: 80, w: 44, h: 120 };
+  const W = 900, H = 540;
+  const SHOULDER_Z = 40;
+  const LINKS = [200, 170];
+  const TOOL = 60;
+  const LIMITS = [[-180, 180], [-10, 190], [-160, 160]];
+  const REST = [90, 90, -90];
+  const BOX = 30, PAD = 90, GRAB_DIST = 22;
+  const WALL = { x0: -22, x1: 22, y0: 120, y1: 280, h: 120 };
   const JOINT_SPEED = 90; // degrees per second at 1x
   const RAD = Math.PI / 180;
 
@@ -19,17 +21,17 @@
 
   const EXAMPLES = {
     python: [
-      "# 상자를 집어서 장애물을 넘겨 목표 구역에 내려놓기",
-      "bx, by = arm.box_position()",
-      "tx, ty = arm.target_position()",
-      "print(\"상자\", bx, by, \"목표\", tx, ty)",
+      "# 상자를 집어서 벽을 넘겨 목표 패드에 내려놓기 (z는 높이)",
+      "bx, by, bz = arm.box_position()",
+      "tx, ty, tz = arm.target_position()",
+      "print(\"상자\", bx, by, bz, \"목표\", tx, ty)",
       "",
-      "arm.move_to(bx, by + 60)   # 상자 위로",
-      "arm.move_to(bx, by)        # 내려가기",
+      "arm.move_to(bx, by, bz + 60)   # 상자 위로",
+      "arm.move_to(bx, by, bz)        # 내려가기",
       "arm.grab()",
-      "arm.move_to(bx, 190)       # 들어 올리기",
-      "arm.move_to(tx, 190)       # 장애물 넘기",
-      "arm.move_to(tx, by + 10)   # 내려놓을 높이",
+      "arm.move_to(bx, by, 190)       # 들어 올리기",
+      "arm.move_to(tx, ty, 190)       # 받침대를 돌려 벽 넘기",
+      "arm.move_to(tx, ty, bz + 10)   # 내려놓을 높이",
       "arm.release()",
       "print(\"완료:\", arm.done())"
     ].join("\n"),
@@ -59,9 +61,9 @@
       "    def on_target(self, msg):",
       "        self.target = msg",
       "",
-      "    def move_to(self, x, y):",
+      "    def move_to(self, x, y, z):",
       "        req = MoveTo.Request()",
-      "        req.x, req.y = float(x), float(y)",
+      "        req.x, req.y, req.z = float(x), float(y), float(z)",
       "        res = self.move_cli.call(req)",
       "        if not res.success:",
       "            self.get_logger().error(res.message)",
@@ -74,13 +76,13 @@
       "        if self.started or self.box is None or self.target is None:",
       "            return",
       "        self.started = True",
-      "        bx, by, tx = self.box.x, self.box.y, self.target.x",
-      "        self.move_to(bx, by + 60)",
-      "        self.move_to(bx, by)",
+      "        b, t = self.box, self.target",
+      "        self.move_to(b.x, b.y, b.z + 60)",
+      "        self.move_to(b.x, b.y, b.z)",
       "        self.grip(True)",
-      "        self.move_to(bx, 190)",
-      "        self.move_to(tx, 190)",
-      "        self.move_to(tx, by + 10)",
+      "        self.move_to(b.x, b.y, 190)",
+      "        self.move_to(t.x, t.y, 190)",
+      "        self.move_to(t.x, t.y, b.z + 10)",
       "        self.grip(False)",
       "",
       "",
@@ -102,9 +104,9 @@
     speed: 1,
     holding: false,
     gripOpen: true,
-    box: { x: -220, y: BOX / 2, vy: 0, falling: false },
-    boxStartX: -220,
-    zoneX: 220,
+    box: { x: -190, y: 110, z: BOX / 2, vz: 0, falling: false },
+    boxStart: { x: -190, y: 110 },
+    target: { x: 200, y: 115 },
     hits: 0,
     done: false,
     running: false,
@@ -129,38 +131,32 @@
   }
   new MutationObserver(() => { readPalette(); draw(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
-  const sx = x => ORIGIN_X + x;
-  const sy = y => FLOOR_Y - y;
-
+  // forward kinematics: points for base top, shoulder, elbow, wrist and gripper tip
   function forward(angles) {
-    let x = 0, y = PIVOT_Y, heading = 0;
-    const points = [{ x, y }];
-    for (let i = 0; i < 3; i++) {
-      heading += angles[i] * RAD;
-      x += LINKS[i] * Math.cos(heading);
-      y += LINKS[i] * Math.sin(heading);
-      points.push({ x, y });
-    }
-    return { points, tip: points[3], tipAngle: heading / RAD };
+    const [yaw, shoulder, elbow] = angles.map(a => a * RAD);
+    const er = LINKS[0] * Math.cos(shoulder), ez = SHOULDER_Z + LINKS[0] * Math.sin(shoulder);
+    const wr = er + LINKS[1] * Math.cos(shoulder + elbow), wz = ez + LINKS[1] * Math.sin(shoulder + elbow);
+    const at = (r, z) => ({ x: r * Math.cos(yaw), y: r * Math.sin(yaw), z });
+    const points = [at(0, SHOULDER_Z), at(er, ez), at(wr, wz), at(wr, wz - TOOL)];
+    return { points, tip: points[3], wrist: points[2] };
   }
 
-  const inObstacle = (x, y, margin = 0) => x > OBSTACLE.x - margin && x < OBSTACLE.x + OBSTACLE.w + margin && y < OBSTACLE.h + margin;
+  const inWall = (x, y, z, margin = 0) => x > WALL.x0 - margin && x < WALL.x1 + margin && y > WALL.y0 - margin && y < WALL.y1 + margin && z < WALL.h + margin;
 
   function poseCollides(angles) {
     const { points, tip } = forward(angles);
     for (let i = 0; i < 3; i++) {
       const a = points[i], b = points[i + 1];
       for (let k = i === 0 ? 1 : 0; k <= 12; k++) {
-        const x = a.x + (b.x - a.x) * k / 12, y = a.y + (b.y - a.y) * k / 12;
-        if (y < 4 || inObstacle(x, y, 6)) return true;
+        const t = k / 12;
+        const x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t, z = a.z + (b.z - a.z) * t;
+        if (z < 4 || inWall(x, y, z, 6)) return true;
       }
     }
     if (st.holding) {
       const half = BOX / 2;
-      if (tip.y - half < 0) return true;
-      for (const [dx, dy] of [[-half, -half], [half, -half], [-half, half], [half, half], [0, -half]]) {
-        if (inObstacle(tip.x + dx, tip.y + dy)) return true;
-      }
+      if (tip.z - half < 0) return true;
+      if (tip.x + half > WALL.x0 && tip.x - half < WALL.x1 && tip.y + half > WALL.y0 && tip.y - half < WALL.y1 && tip.z - half < WALL.h) return true;
     }
     return false;
   }
@@ -171,25 +167,42 @@
     return d;
   }
 
-  // Inverse kinematics for the gripper tip at (x, y) with an absolute tool angle (default -90 = pointing down).
-  function solve(x, y, toolDeg) {
-    const phi = toolDeg * RAD;
-    const wx = x - LINKS[2] * Math.cos(phi), wy = y - LINKS[2] * Math.sin(phi) - PIVOT_Y;
-    const c2 = (wx * wx + wy * wy - LINKS[0] ** 2 - LINKS[1] ** 2) / (2 * LINKS[0] * LINKS[1]);
-    if (c2 < -1 || c2 > 1) throw new Error("닿을 수 없는 위치예요: (" + Math.round(x) + ", " + Math.round(y) + "). 팔 길이 안쪽으로 정해 주세요.");
+  // Inverse kinematics for the gripper tip at (x, y, z); the base turns toward the point and the
+  // shoulder/elbow solve a planar two-link problem for the wrist, which sits TOOL px above the tip.
+  function solve(x, y, z) {
+    const r = Math.hypot(x, y);
+    const yaw = r < 1e-6 ? st.angles[0] : Math.atan2(y, x) / RAD;
+    const wz = z + TOOL - SHOULDER_Z;
+    const c = (r * r + wz * wz - LINKS[0] ** 2 - LINKS[1] ** 2) / (2 * LINKS[0] * LINKS[1]);
+    if (c < -1 || c > 1) throw new Error("닿을 수 없는 위치예요: (" + Math.round(x) + ", " + Math.round(y) + ", " + Math.round(z) + "). 받침대에서 너무 멀거나 가까워요.");
     const options = [1, -1].map(sign => {
-      const q2 = sign * Math.acos(c2);
-      const q1 = Math.atan2(wy, wx) - Math.atan2(LINKS[1] * Math.sin(q2), LINKS[0] + LINKS[1] * Math.cos(q2));
-      const q3 = phi - q1 - q2;
-      return [normalize(q1 / RAD), normalize(q2 / RAD), normalize(q3 / RAD)];
+      const elbow = sign * Math.acos(c);
+      const shoulder = Math.atan2(wz, r) - Math.atan2(LINKS[1] * Math.sin(elbow), LINKS[0] + LINKS[1] * Math.cos(elbow));
+      return [normalize(yaw), shoulder / RAD, elbow / RAD];
     }).filter(withinLimits);
-    if (!options.length) throw new Error("관절 범위 안에서 (" + Math.round(x) + ", " + Math.round(y) + ")에 닿는 자세가 없어요.");
-    // prefer the elbow-up pose (elbow higher above the floor)
-    options.sort((a, b) => forward(b).points[1].y - forward(a).points[1].y);
+    if (!options.length) throw new Error("관절 범위 안에서 (" + Math.round(x) + ", " + Math.round(y) + ", " + Math.round(z) + ")에 닿는 자세가 없어요.");
+    options.sort((a, b) => forward(b).points[1].z - forward(a).points[1].z);
     return options[0];
   }
 
   const withinLimits = angles => angles.every((a, i) => a >= LIMITS[i][0] - 1e-6 && a <= LIMITS[i][1] + 1e-6);
+
+  // ---------- camera: perspective view that can be orbited by dragging ----------
+  const CAMERA_DEFAULT = { yaw: -0.55, pitch: 0.82 };
+  const cam = { yaw: CAMERA_DEFAULT.yaw, pitch: CAMERA_DEFAULT.pitch, dist: 1150, focal: 1050, focusZ: 90, cx: W / 2, cy: 300 };
+  function project(pt) {
+    const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+    const x1 = pt.x * cy - pt.y * sy, y1 = pt.x * sy + pt.y * cy, z1 = pt.z - cam.focusZ;
+    const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+    const depth = cam.dist + y1 * cp - z1 * sp;
+    const up = y1 * sp + z1 * cp;
+    const k = cam.focal / Math.max(depth, 60);
+    return { x: cam.cx + x1 * k, y: cam.cy - up * k, depth, k };
+  }
+  function cameraPosition() {
+    const yc = -cam.dist * Math.cos(cam.pitch);
+    return { x: yc * Math.sin(cam.yaw), y: yc * Math.cos(cam.yaw), z: cam.focusZ + cam.dist * Math.sin(cam.pitch) };
+  }
 
   function log(text, type = "") {
     const out = $("armOutput");
@@ -225,14 +238,15 @@
   }
 
   function randomize() {
-    st.boxStartX = -(170 + Math.random() * 80);
-    st.zoneX = 185 + Math.random() * 60;
+    const polar = (deg, radius) => ({ x: radius * Math.cos(deg * RAD), y: radius * Math.sin(deg * RAD) });
+    st.boxStart = polar(140 + Math.random() * 25, 200 + Math.random() * 45);
+    st.target = polar(15 + Math.random() * 25, 200 + Math.random() * 45);
   }
 
   function reset(newLayout = false) {
     if (st.running) stop(false);
     if (newLayout) randomize();
-    st.box = { x: st.boxStartX, y: BOX / 2, vy: 0, falling: false };
+    st.box = { x: st.boxStart.x, y: st.boxStart.y, z: BOX / 2, vz: 0, falling: false };
     Object.assign(st, { angles: REST.slice(), holding: false, gripOpen: true, hits: 0, done: false, motion: null, servo: null, servoContact: false, travel: 0, releaseReply: null, time: 0 });
     setStatus("대기 중");
     metrics();
@@ -262,9 +276,9 @@
     const round = v => Math.round(v * 10) / 10;
     return {
       angles: st.angles.map(round),
-      tip: [round(tip.x), round(tip.y)],
-      box: [round(st.box.x), round(st.box.y)],
-      target: [round(st.zoneX), 0],
+      tip: [round(tip.x), round(tip.y), round(tip.z)],
+      box: [round(st.box.x), round(st.box.y), round(st.box.z)],
+      target: [round(st.target.x), round(st.target.y), 0],
       holding: st.holding,
       done: st.done
     };
@@ -285,15 +299,15 @@
         return;
       }
       case "arm_move_to": {
-        const [x, y, tool] = args.map(Number);
-        if (![x, y, tool].every(Number.isFinite)) throw new Error("move_to()에는 숫자 좌표를 주세요.");
-        startMove(solve(x, y, tool), r => reply(r, r && r.error));
+        const [x, y, z] = args.map(Number);
+        if (![x, y, z].every(Number.isFinite)) throw new Error("move_to()에는 숫자 좌표 x, y, z를 주세요.");
+        startMove(solve(x, y, z), r => reply(r, r && r.error));
         return;
       }
       case "arm_grab": {
         const { tip } = forward(st.angles);
         st.gripOpen = false;
-        if (!st.holding && !st.box.falling && Math.hypot(tip.x - st.box.x, tip.y - st.box.y) <= GRAB_DIST) {
+        if (!st.holding && !st.box.falling && Math.hypot(tip.x - st.box.x, tip.y - st.box.y, tip.z - st.box.z) <= GRAB_DIST) {
           st.holding = true;
           log("상자를 잡았어요.", "ok");
         } else if (!st.holding) {
@@ -308,7 +322,7 @@
         if (!st.holding) { metrics(); reply(false); return; }
         st.holding = false;
         st.box.falling = true;
-        st.box.vy = 0;
+        st.box.vz = 0;
         st.releaseReply = () => reply(true);
         metrics();
         return;
@@ -337,12 +351,13 @@
 
   function settleBox() {
     st.box.falling = false;
-    st.box.vy = 0;
-    const onFloor = st.box.y <= BOX / 2 + 0.5;
-    if (onFloor && Math.abs(st.box.x - st.zoneX) <= ZONE_W / 2 - BOX / 2) {
-      if (!st.done) { st.done = true; log("상자를 목표 구역에 내려놓았어요.", "ok"); }
+    st.box.vz = 0;
+    const onFloor = st.box.z <= BOX / 2 + 0.5;
+    const half = PAD / 2 - BOX / 2;
+    if (onFloor && Math.abs(st.box.x - st.target.x) <= half && Math.abs(st.box.y - st.target.y) <= half) {
+      if (!st.done) { st.done = true; log("상자를 목표 패드에 내려놓았어요.", "ok"); }
     } else {
-      log(onFloor ? "목표 구역 밖에 내려놓았어요." : "상자가 장애물 위에 떨어졌어요.", "error");
+      log(onFloor ? "목표 패드 밖에 내려놓았어요." : "상자가 벽 위에 떨어졌어요.", "error");
     }
     const replyRelease = st.releaseReply;
     st.releaseReply = null;
@@ -360,9 +375,9 @@
       const next = m.from.map((a, i) => a + (m.to[i] - a) * ease);
       if (poseCollides(next)) {
         st.hits += 1;
-        log("충돌 감지 · 바닥이나 장애물에 닿아 멈췄어요.", "error");
+        log("충돌 감지 · 바닥이나 벽에 닿아 멈췄어요.", "error");
         metrics();
-        resolveMotion({ error: "충돌했어요. 바닥이나 장애물을 피해서 움직여 주세요." });
+        resolveMotion({ error: "충돌했어요. 바닥이나 벽을 피해서 움직여 주세요." });
       } else {
         st.travel += next.reduce((sum, a, i) => sum + Math.abs(a - st.angles[i]), 0);
         st.angles = next;
@@ -377,7 +392,7 @@
       const maxStep = JOINT_SPEED * e;
       const next = st.angles.map((a, i) => a + Math.max(-maxStep, Math.min(maxStep, sv.target[i] - a)));
       if (poseCollides(next)) {
-        if (!st.servoContact) { st.servoContact = true; st.hits += 1; log("충돌 감지 · 바닥이나 장애물에 막혔어요.", "error"); }
+        if (!st.servoContact) { st.servoContact = true; st.hits += 1; log("충돌 감지 · 바닥이나 벽에 막혔어요.", "error"); }
       } else {
         st.servoContact = false;
         st.travel += next.reduce((sum, a, i) => sum + Math.abs(a - st.angles[i]), 0);
@@ -390,104 +405,168 @@
       const { tip } = forward(st.angles);
       st.box.x = tip.x;
       st.box.y = tip.y;
+      st.box.z = tip.z;
     } else if (st.box.falling) {
-      st.box.vy += 900 * dt;
-      let floor = BOX / 2;
-      if (st.box.x + BOX / 2 > OBSTACLE.x && st.box.x - BOX / 2 < OBSTACLE.x + OBSTACLE.w) floor = OBSTACLE.h + BOX / 2;
-      st.box.y -= st.box.vy * dt;
-      if (st.box.y <= floor) { st.box.y = floor; settleBox(); }
+      st.box.vz += 900 * dt;
+      const half = BOX / 2;
+      const overWall = st.box.x + half > WALL.x0 && st.box.x - half < WALL.x1 && st.box.y + half > WALL.y0 && st.box.y - half < WALL.y1;
+      const floor = overWall ? WALL.h + half : half;
+      st.box.z -= st.box.vz * dt;
+      if (st.box.z <= floor) { st.box.z = floor; settleBox(); }
     }
   }
 
-  function roundRect(x, y, w, h, r) {
+  // ---------- rendering ----------
+  function rgb(hex) {
+    const h = (hex || "#888888").replace("#", "");
+    const n = parseInt(h.length === 3 ? h.replace(/./g, ch => ch + ch) : h.slice(0, 6), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const shade = (hex, k, alpha = 1) => {
+    const [r, g, b] = rgb(hex);
+    const f = v => Math.max(0, Math.min(255, Math.round(v * k)));
+    return "rgba(" + f(r) + "," + f(g) + "," + f(b) + "," + alpha + ")";
+  };
+  const LIGHT = (() => { const v = [-0.45, -0.55, 0.7]; const n = Math.hypot(...v); return v.map(c => c / n); })();
+
+  function polygon(points, fill, stroke) {
+    const pr = points.map(project);
     ctx.beginPath();
-    ctx.roundRect(x, y, w, h, r);
+    pr.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)));
+    ctx.closePath();
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+  }
+
+  // visible faces of an axis-aligned box, as depth-sorted draw items
+  function cuboid(items, x0, x1, y0, y1, z0, z1, color, edge) {
+    const eye = cameraPosition();
+    const faces = [
+      { n: [0, 0, 1], c: [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]] },
+      { n: [0, -1, 0], c: [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]] },
+      { n: [0, 1, 0], c: [[x1, y1, z0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1]] },
+      { n: [-1, 0, 0], c: [[x0, y1, z0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1]] },
+      { n: [1, 0, 0], c: [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]] }
+    ];
+    faces.forEach(face => {
+      const pts = face.c.map(([x, y, z]) => ({ x, y, z }));
+      const center = pts.reduce((acc, q) => ({ x: acc.x + q.x / 4, y: acc.y + q.y / 4, z: acc.z + q.z / 4 }), { x: 0, y: 0, z: 0 });
+      const toEye = [eye.x - center.x, eye.y - center.y, eye.z - center.z];
+      if (face.n[0] * toEye[0] + face.n[1] * toEye[1] + face.n[2] * toEye[2] <= 0) return;
+      const light = 0.55 + 0.45 * Math.max(0, face.n[0] * LIGHT[0] + face.n[1] * LIGHT[1] + face.n[2] * LIGHT[2]);
+      items.push({ depth: project(center).depth, draw: () => polygon(pts, shade(color, light), edge) });
+    });
+  }
+
+  function floorShadow(x, y, radius, alpha) {
+    const c = project({ x, y, z: 0 });
+    const ex = project({ x: x + radius, y, z: 0 }), ey = project({ x, y: y + radius, z: 0 });
+    ctx.fillStyle = "rgba(0,0,0," + alpha + ")";
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y, Math.max(2, Math.hypot(ex.x - c.x, ex.y - c.y)), Math.max(1, Math.hypot(ey.x - c.x, ey.y - c.y)), 0, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   function draw() {
     if (!palette) readPalette();
     const p = palette;
-    ctx.clearRect(0, 0, W, H);
+    ctx.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0);
     ctx.fillStyle = p.scene;
     ctx.fillRect(0, 0, W, H);
+    // floor and grid
+    polygon([{ x: -420, y: -260, z: 0 }, { x: 420, y: -260, z: 0 }, { x: 420, y: 420, z: 0 }, { x: -420, y: 420, z: 0 }], shade(p.surface, 0.9), null);
+    ctx.lineWidth = 1;
     ctx.strokeStyle = p.grid;
-    ctx.lineWidth = 1;
-    for (let x = ORIGIN_X % 50; x < W; x += 50) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, FLOOR_Y); ctx.stroke(); }
-    for (let y = FLOOR_Y; y > 0; y -= 50) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
-    // floor and ruler
-    ctx.fillStyle = p.surface;
-    ctx.fillRect(0, FLOOR_Y, W, H - FLOOR_Y);
-    ctx.strokeStyle = p.line;
-    ctx.beginPath(); ctx.moveTo(0, FLOOR_Y); ctx.lineTo(W, FLOOR_Y); ctx.stroke();
-    ctx.fillStyle = p.muted;
-    ctx.font = "12px Consolas, monospace";
-    ctx.textAlign = "center";
-    for (let x = -400; x <= 400; x += 100) ctx.fillText(String(x), sx(x), FLOOR_Y + 22);
-    // target zone
-    ctx.fillStyle = p.cyan + "33";
-    ctx.fillRect(sx(st.zoneX - ZONE_W / 2), FLOOR_Y - 6, ZONE_W, 6);
-    ctx.strokeStyle = p.cyan;
-    ctx.setLineDash([5, 5]);
-    ctx.strokeRect(sx(st.zoneX - ZONE_W / 2), FLOOR_Y - 70, ZONE_W, 70);
-    ctx.setLineDash([]);
-    ctx.fillStyle = p.cyan;
-    ctx.fillText("TARGET", sx(st.zoneX), FLOOR_Y - 78);
-    // obstacle
-    ctx.fillStyle = p.surface;
-    ctx.strokeStyle = p.line;
-    roundRect(sx(OBSTACLE.x), sy(OBSTACLE.h), OBSTACLE.w, OBSTACLE.h, 3);
-    ctx.fill(); ctx.stroke();
-    // box
-    ctx.fillStyle = p.accent;
-    roundRect(sx(st.box.x - BOX / 2), sy(st.box.y + BOX / 2), BOX, BOX, 4);
-    ctx.fill();
-    ctx.strokeStyle = p.scene;
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(sx(st.box.x - BOX / 2 + 6), sy(st.box.y)); ctx.lineTo(sx(st.box.x + BOX / 2 - 6), sy(st.box.y)); ctx.stroke();
-    // base pedestal
-    ctx.fillStyle = p.surface;
-    ctx.strokeStyle = p.line;
-    ctx.lineWidth = 1;
-    roundRect(sx(-32), sy(PIVOT_Y - 4), 64, PIVOT_Y - 4, 6);
-    ctx.fill(); ctx.stroke();
-    // links
-    const { points, tipAngle } = forward(st.angles);
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    [16, 13, 9].forEach((width, i) => {
-      ctx.strokeStyle = p.lime;
-      ctx.lineWidth = width;
-      ctx.beginPath();
-      ctx.moveTo(sx(points[i].x), sy(points[i].y));
-      ctx.lineTo(sx(points[i + 1].x), sy(points[i + 1].y));
-      ctx.stroke();
-    });
-    // gripper fingers
-    const tip = points[3];
-    const heading = tipAngle * RAD;
-    const spread = st.holding ? BOX / 2 + 2 : st.gripOpen ? 18 : 4;
-    ctx.strokeStyle = p.cyan;
-    ctx.lineWidth = 4;
-    for (const side of [-1, 1]) {
-      const nx = -Math.sin(heading) * side, ny = Math.cos(heading) * side;
-      const bx = tip.x - Math.cos(heading) * 8 + nx * spread, by = tip.y - Math.sin(heading) * 8 + ny * spread;
-      ctx.beginPath();
-      ctx.moveTo(sx(tip.x - Math.cos(heading) * 8), sy(tip.y - Math.sin(heading) * 8));
-      ctx.lineTo(sx(bx), sy(by));
-      ctx.lineTo(sx(bx + Math.cos(heading) * 16), sy(by + Math.sin(heading) * 16));
-      ctx.stroke();
+    for (let v = -400; v <= 400; v += 50) {
+      if (v <= 400 && v >= -250) { const a = project({ x: -400, y: v, z: 0 }), b = project({ x: 400, y: v, z: 0 }); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+      const a = project({ x: v, y: -250, z: 0 }), b = project({ x: v, y: 400, z: 0 }); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
     }
-    // joints
-    points.slice(0, 3).forEach((pt, i) => {
-      ctx.fillStyle = p.accent;
-      ctx.beginPath(); ctx.arc(sx(pt.x), sy(pt.y), i === 0 ? 10 : 8, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = p.scene;
-      ctx.beginPath(); ctx.arc(sx(pt.x), sy(pt.y), 3, 0, Math.PI * 2); ctx.fill();
+    // axes
+    const o = project({ x: 0, y: 0, z: 0 });
+    [[{ x: 130, y: 0, z: 0 }, "x", p.cyan], [{ x: 0, y: -130, z: 0 }, "-y", p.muted]].forEach(([end, label, color]) => {
+      const e = project(end);
+      ctx.strokeStyle = color; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(o.x, o.y); ctx.lineTo(e.x, e.y); ctx.stroke();
+      ctx.fillStyle = color; ctx.font = "12px Consolas, monospace"; ctx.textAlign = "center";
+      ctx.fillText(label, e.x + (e.x - o.x) * 0.12, e.y + (e.y - o.y) * 0.12 + 4);
     });
+    // target pad
+    const tp = PAD / 2;
+    polygon([{ x: st.target.x - tp, y: st.target.y - tp, z: 0.5 }, { x: st.target.x + tp, y: st.target.y - tp, z: 0.5 }, { x: st.target.x + tp, y: st.target.y + tp, z: 0.5 }, { x: st.target.x - tp, y: st.target.y + tp, z: 0.5 }], shade(p.cyan, 1, 0.22), p.cyan);
+    const label = project({ x: st.target.x, y: st.target.y, z: 70 });
+    ctx.fillStyle = p.cyan; ctx.font = "12px Consolas, monospace"; ctx.textAlign = "center";
+    ctx.fillText("TARGET", label.x, label.y);
+    // shadows
+    const { points, tip } = forward(st.angles);
+    floorShadow(st.box.x, st.box.y, BOX * 0.8, 0.28);
+    floorShadow(tip.x, tip.y, 14, 0.22);
+    // solids and arm, depth-sorted
+    const items = [];
+    cuboid(items, WALL.x0, WALL.x1, WALL.y0, WALL.y1, 0, WALL.h, p.surface, p.line);
+    cuboid(items, -30, 30, -30, 30, 0, SHOULDER_Z - 8, p.surface, p.line);
+    const b = BOX / 2;
+    cuboid(items, st.box.x - b, st.box.x + b, st.box.y - b, st.box.y + b, st.box.z - b, st.box.z + b, p.accent, shade(p.accent, 0.6));
+    const widths = [18, 14, 9];
+    for (let i = 0; i < 3; i++) {
+      const a = points[i], c = points[i + 1];
+      const pa = project(a), pc = project(c);
+      items.push({
+        depth: (pa.depth + pc.depth) / 2 - 1,
+        draw: () => {
+          const wdt = widths[i] * (pa.k + pc.k) / 2;
+          ctx.lineCap = "round";
+          ctx.strokeStyle = shade(p.lime, 0.55); ctx.lineWidth = wdt + 3;
+          ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pc.x, pc.y); ctx.stroke();
+          ctx.strokeStyle = i === 2 ? shade(p.lime, 0.85) : p.lime; ctx.lineWidth = wdt;
+          ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pc.x, pc.y); ctx.stroke();
+        }
+      });
+    }
+    points.slice(0, 3).forEach((pt, i) => {
+      const q = project(pt);
+      items.push({ depth: q.depth - 2, draw: () => {
+        ctx.fillStyle = p.accent; ctx.beginPath(); ctx.arc(q.x, q.y, (i === 0 ? 12 : 9) * q.k, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = p.scene; ctx.beginPath(); ctx.arc(q.x, q.y, 3.5 * q.k, 0, Math.PI * 2); ctx.fill();
+      } });
+    });
+    // gripper fingers (spread across the arm plane)
+    const yaw = st.angles[0] * RAD;
+    const spread = st.holding ? BOX / 2 + 2 : st.gripOpen ? 18 : 4;
+    const tx = -Math.sin(yaw), ty = Math.cos(yaw);
+    [-1, 1].forEach(side => {
+      const top = { x: tip.x + tx * spread * side, y: tip.y + ty * spread * side, z: tip.z + 18 };
+      const bottom = { x: top.x, y: top.y, z: tip.z - 10 };
+      const base = { x: tip.x, y: tip.y, z: tip.z + 22 };
+      const pb = project(base), pt = project(top), pm = project(bottom);
+      items.push({ depth: pm.depth - 3, draw: () => {
+        ctx.strokeStyle = p.cyan; ctx.lineWidth = 4 * pm.k; ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(pb.x, pb.y); ctx.lineTo(pt.x, pt.y); ctx.lineTo(pm.x, pm.y); ctx.stroke();
+      } });
+    });
+    items.sort((m, n) => n.depth - m.depth).forEach(item => item.draw());
     ctx.fillStyle = p.muted;
     ctx.textAlign = "left";
-    ctx.fillText("tip (" + Math.round(tip.x) + ", " + Math.round(tip.y) + ")", 14, 22);
+    ctx.font = "12px Consolas, monospace";
+    ctx.fillText("tip (" + Math.round(tip.x) + ", " + Math.round(tip.y) + ", " + Math.round(tip.z) + ")", 14, 22);
+    ctx.textAlign = "right";
+    ctx.fillText("드래그: 시점 회전 · 더블클릭: 원래 시점", W - 14, 22);
   }
+
+  // orbit the camera by dragging; touch drags only turn left/right so the page can still scroll
+  let dragStart = null;
+  cv.style.touchAction = "pan-y";
+  cv.style.cursor = "grab";
+  cv.addEventListener("pointerdown", event => { dragStart = { x: event.clientX, y: event.clientY, yaw: cam.yaw, pitch: cam.pitch, touch: event.pointerType === "touch" }; cv.setPointerCapture(event.pointerId); cv.style.cursor = "grabbing"; });
+  cv.addEventListener("pointermove", event => {
+    if (!dragStart) return;
+    cam.yaw = dragStart.yaw - (event.clientX - dragStart.x) * 0.008;
+    if (!dragStart.touch) cam.pitch = Math.max(0.12, Math.min(1.25, dragStart.pitch + (event.clientY - dragStart.y) * 0.006));
+    draw();
+  });
+  const endDrag = () => { dragStart = null; cv.style.cursor = "grab"; };
+  cv.addEventListener("pointerup", endDrag);
+  cv.addEventListener("pointercancel", endDrag);
+  cv.addEventListener("dblclick", () => { cam.yaw = CAMERA_DEFAULT.yaw; cam.pitch = CAMERA_DEFAULT.pitch; draw(); });
 
   function frame(t) {
     if (!st.last) st.last = t;
@@ -527,7 +606,7 @@
     st.motion = null;
     st.servo = null;
     st.releaseReply = null;
-    if (st.box.falling) { st.box.y = BOX / 2; st.box.falling = false; }
+    if (st.box.falling) { st.box.z = BOX / 2; st.box.falling = false; }
     buttons();
     if (announce) { setStatus("중지됨"); log("실행을 중지했어요.", "error"); }
   }
@@ -613,8 +692,8 @@
       ["create_publisher(Float64MultiArray, \"/arm/joint_commands\", 10)", "관절 각도 명령 (라디안)"],
       ["create_publisher(Bool, \"/arm/gripper\", 10)", "집게 (True=집기)"],
       ["create_client(MoveTo, \"/arm/move_to\")", "좌표 이동 서비스"],
-      ["MoveTo.Request() · x, y, angle", "요청 (각도는 라디안)"],
-      ["create_subscription(JointState, \"/joint_states\", cb, 10)", "관절 각도 (라디안)"],
+      ["MoveTo.Request() · x, y, z", "좌표 요청 (z는 높이)"],
+      ["create_subscription(JointState, \"/joint_states\", cb, 10)", "받침대·어깨·팔꿈치 (라디안)"],
       ["create_subscription(Point, \"/arm/box\", cb, 10)", "상자 위치 (/arm/target, /arm/tip)"],
       ["rclpy.spin(node)", "상자를 옮기면 종료"]
     ],
@@ -622,8 +701,8 @@
       ["상자 위로 · 높이(px)", "상자 중심 위로"],
       ["목표 구역 위로 · 높이(px)", "목표 위로"],
       ["그 자리에서 높이(px)", "위아래로만 이동"],
-      ["좌표로 이동 · x, y", "집게 끝을 좌표로"],
-      ["관절 각도 · 1, 2, 3(°)", "관절 직접 지정"],
+      ["좌표로 이동 · x, y, z", "집게 끝을 좌표로"],
+      ["관절 각도 · 받침대, 어깨, 팔꿈치", "관절 직접 지정 (°)"],
       ["집기 / 놓기", "상자 잡기 · 내려놓기"],
       ["반복 · 끝 블록까지", "묶은 블록 반복"]
     ]
@@ -650,8 +729,8 @@
     armAboveBox: { label: "상자 위로", kind: "move", category: "move", inputs: [{ value: 60, unit: "px 높이" }] },
     armAboveTarget: { label: "목표 구역 위로", kind: "move", category: "move", inputs: [{ value: 175, unit: "px 높이" }] },
     armLift: { label: "그 자리에서 높이", kind: "move", category: "move", inputs: [{ value: 190, unit: "px로" }] },
-    armMoveTo: { label: "좌표로 이동", kind: "move", category: "move", inputs: [{ pre: "x", value: 0 }, { pre: "y", value: 180 }] },
-    armJoints: { label: "관절 각도", kind: "move", category: "move", inputs: [{ pre: "1", value: 90 }, { pre: "2", value: -90 }, { pre: "3", value: -90, unit: "°" }] },
+    armMoveTo: { label: "좌표로 이동", kind: "move", category: "move", inputs: [{ pre: "x", value: 0 }, { pre: "y", value: 200 }, { pre: "z", value: 190 }] },
+    armJoints: { label: "관절", kind: "move", category: "move", inputs: [{ pre: "받침대", value: 90 }, { pre: "어깨", value: 90 }, { pre: "팔꿈치", value: -90, unit: "°" }] },
     armGrab: { label: "집기", kind: "sensor", category: "grip", inputs: [] },
     armRelease: { label: "놓기", kind: "sensor", category: "grip", inputs: [] },
     repeat: { label: "반복", kind: "logic", category: "control", inputs: [{ value: 2, unit: "번" }] },
@@ -866,7 +945,7 @@
       blocks: st.language === "blocks" ? blockCommands() : [],
       failures: failStreak,
       outcome: { kind, error: error || "", collisions: st.hits, distancePx: Math.round(st.travel), seconds: Math.round(st.time * 10) / 10, logs: Array.from(document.querySelectorAll("#armOutput .log span"), span => span.textContent).slice(-30) },
-      scene: { box: { x: s.box[0], y: s.box[1] }, target: { x: s.target[0], y: 0 }, arm: { angles: s.angles, tip: { x: s.tip[0], y: s.tip[1] }, holding: s.holding } }
+      scene: { box: { x: s.box[0], y: s.box[1], z: s.box[2] }, target: { x: s.target[0], y: s.target[1] }, arm: { angles: s.angles, tip: { x: s.tip[0], y: s.tip[1], z: s.tip[2] }, holding: s.holding } }
     };
     try {
       const response = await fetch(apiBase() + "/hint", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });

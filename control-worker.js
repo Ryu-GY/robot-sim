@@ -707,8 +707,9 @@ async function runProgram(source, robot, language, lab) {
     move_joints: async (args, line) => { await armCall("arm_move", nums(args.slice(0, 3), line, "move_joints"), line); return null; },
     rotate: async (args, line) => { await armCall("arm_rotate", nums(args.slice(0, 2), line, "rotate"), line); return null; },
     move_to: async (args, line, kwargs) => {
-      const angle = args.length > 2 ? args[2] : kwargs.angle !== undefined ? kwargs.angle : -90;
-      await armCall("arm_move_to", nums([args[0], args[1], angle], line, "move_to"), line);
+      const pick = (i, key) => (args.length > i ? args[i] : kwargs[key]);
+      if ([pick(0, "x"), pick(1, "y"), pick(2, "z")].some(value => value === undefined)) throw typedError("TypeError", line, "move_to()에는 x, y, z 세 좌표가 필요해요. (z는 높이)");
+      await armCall("arm_move_to", nums([pick(0, "x"), pick(1, "y"), pick(2, "z")], line, "move_to"), line);
       return null;
     },
     grab: async () => Boolean(await robot.command("arm_grab", [])),
@@ -803,13 +804,13 @@ async function runProgram(source, robot, language, lab) {
     __init__: async (args, line, kwargs) => {
       args[0].attrs.set("x", kwargs.x ?? 0);
       args[0].attrs.set("y", kwargs.y ?? 0);
-      args[0].attrs.set("angle", kwargs.angle ?? -Math.PI / 2);
+      args[0].attrs.set("z", kwargs.z ?? 0);
       return null;
     }
   })));
   const MoveTo = new PyClass("MoveTo", null, new Map([["Request", MoveToRequest]]));
   const armRosState = { target: null };
-  const armPoint = values => makeMsg("Point", { x: values[0], y: values[1], z: 0 });
+  const armPoint = values => makeMsg("Point", { x: values[0], y: values[1], z: values[2] || 0 });
   const KNOWN_SUBSCRIPTIONS = armLab
     ? { "/joint_states": JointState, "/arm/box": Point, "/arm/target": Point, "/arm/tip": Point }
     : { "/scan": LaserScan, "/odom": Odometry };
@@ -865,7 +866,7 @@ async function runProgram(source, robot, language, lab) {
         if (!(request instanceof PyInstance) || request.cls !== MoveToRequest) throw typedError("TypeError", at, "MoveTo.Request()를 만들어서 넣어 주세요.");
         const field = key => number(request.attrs.get(key) ?? 0, at, "MoveTo.Request." + key);
         const response = makeMsg("Response", { success: true, message: "" });
-        try { await armCall("arm_move_to", [field("x"), field("y"), field("angle") / Math.PI * 180], at); }
+        try { await armCall("arm_move_to", [field("x"), field("y"), field("z")], at); }
         catch (error) {
           if (error.fatal) throw error;
           response.attrs.set("success", false);
@@ -891,7 +892,7 @@ async function runProgram(source, robot, language, lab) {
     if (rosState.subs.length) {
       const st = await armState();
       const messages = {
-        "/joint_states": makeMsg("JointState", { name: ["shoulder", "elbow", "wrist"], position: st.angles.map(value => value * Math.PI / 180), velocity: [0, 0, 0] }),
+        "/joint_states": makeMsg("JointState", { name: ["base", "shoulder", "elbow"], position: st.angles.map(value => value * Math.PI / 180), velocity: [0, 0, 0] }),
         "/arm/box": armPoint(st.box),
         "/arm/target": armPoint(st.target),
         "/arm/tip": armPoint(st.tip)
@@ -1727,7 +1728,7 @@ function parseSimpleBlock(block, at) {
 }
 
 // Blocks arrive as a flat list; "만약"/"반복" open a group and "끝" closes it.
-const ARM_BLOCKS = { armAboveBox: 1, armAboveTarget: 1, armLift: 1, armMoveTo: 2, armJoints: 3, armGrab: 0, armRelease: 0 };
+const ARM_BLOCKS = { armAboveBox: 1, armAboveTarget: 1, armLift: 1, armMoveTo: 3, armJoints: 3, armGrab: 0, armRelease: 0 };
 
 function parseArmBlock(block, at, index) {
   const name = block && block.name;
@@ -1747,10 +1748,10 @@ async function runArmBlock(op, robot) {
   const v = op.values || [];
   const state = () => robot.command("arm_state", []);
   switch (op.name) {
-    case "armAboveBox": { const st = await state(); return robot.command("arm_move_to", [st.box[0], st.box[1] + v[0], -90]); }
-    case "armAboveTarget": { const st = await state(); return robot.command("arm_move_to", [st.target[0], 15 + v[0], -90]); }
-    case "armLift": { const st = await state(); return robot.command("arm_move_to", [st.tip[0], v[0], -90]); }
-    case "armMoveTo": return robot.command("arm_move_to", [v[0], v[1], -90]);
+    case "armAboveBox": { const st = await state(); return robot.command("arm_move_to", [st.box[0], st.box[1], st.box[2] + v[0]]); }
+    case "armAboveTarget": { const st = await state(); return robot.command("arm_move_to", [st.target[0], st.target[1], 15 + v[0]]); }
+    case "armLift": { const st = await state(); return robot.command("arm_move_to", [st.tip[0], st.tip[1], v[0]]); }
+    case "armMoveTo": return robot.command("arm_move_to", [v[0], v[1], v[2]]);
     case "armJoints": return robot.command("arm_move", v);
     case "armGrab": return robot.command("arm_grab", []);
     case "armRelease": return robot.command("arm_release", []);

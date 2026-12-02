@@ -37,18 +37,18 @@ Pages switch through `history.state`, so the address bar always stays at `/`; re
 
 ## Robot arm lab
 
-A side view of a planar arm with three revolute joints (shoulder 200 px, elbow 170 px, wrist 60 px) and a gripper, programmed in Python, ROS 2, or blocks. The mission is to pick up the box on the left, lift it over the wall in the middle, and set it down inside the target zone on the right. **새로 배치** moves the box and the zone.
+A 3D arm with three joints, programmed in Python, ROS 2, or blocks: a base that turns (j1), a shoulder (j2, 200 px link), and an elbow (j3, 170 px link). The wrist keeps the 60 px gripper pointing straight down, so moving between two spots turns the base instead of swinging the arm over the top. The mission is to pick up the box on the left, carry it over the wall behind the base, and set it down on the target pad on the right. **새로 배치** moves the box and the pad.
 
-Coordinates are in px with the origin on the floor below the base and y pointing up; the shoulder pivot sits at (0, 40).
+Coordinates follow ROS: px with the origin on the floor below the base, x to the right, y away from the viewer, and z up; the shoulder sits at z = 40. The scene is drawn with a small perspective renderer on the 2D canvas (no 3D library, so the CSP stays `script-src 'self'`); drag to orbit the camera and double-click to reset it.
 
 | Arm API | Result |
 |---|---|
-| `arm.move_to(x, y, angle=-90)` | Moves the gripper tip to (x, y) with inverse kinematics (elbow-up pose); `angle` is the tool direction in degrees, -90 = pointing down |
-| `arm.move_joints(j1, j2, j3)` | Absolute joint angles in degrees; j1 is measured from the +x axis, j2 and j3 relative to the previous link. Limits: j1 0–180, j2 and j3 -160–160 |
+| `arm.move_to(x, y, z)` | Moves the gripper tip to (x, y, z) with inverse kinematics: the base turns toward the point and the shoulder/elbow take the elbow-up pose |
+| `arm.move_joints(j1, j2, j3)` | Absolute angles in degrees: j1 base yaw from +x toward +y (-180–180), j2 shoulder above horizontal (-10–190), j3 elbow relative to the upper arm (-160–160) |
 | `arm.rotate(joint, deg)` | Turns one joint (1–3) by `deg` |
 | `arm.grab()` / `arm.release()` | Close the gripper (returns `True` if the box was within 22 px of the tip) / open it and let the box drop |
-| `arm.box_position()` / `arm.target_position()` / `arm.position()` / `arm.angles()` | Box center, target zone center, gripper tip, and joint angles as tuples |
-| `arm.done()` / `arm.holding()` | Whether the box rests in the target zone / is in the gripper |
+| `arm.box_position()` / `arm.target_position()` / `arm.position()` / `arm.angles()` | Box center (x, y, z), target pad center (x, y, 0), gripper tip, and joint angles as tuples |
+| `arm.done()` / `arm.holding()` | Whether the box rests on the target pad / is in the gripper |
 | `arm.set_speed(x)` / `arm.wait(ms)` / `arm.log(...)` | Speed 0.25–2×, pause, run log |
 
 Joints move together with an eased motion. Touching the floor or the wall stops the move and counts a collision (`RuntimeError`); an unreachable point or out-of-range angle raises `ValueError`, so both can be handled with `try`/`except`.
@@ -57,12 +57,12 @@ Joints move together with an eased motion. Touching the floor or the wall stops 
 |---|---|
 | `create_publisher(Float64MultiArray, "/arm/joint_commands", 10)` | `data=[j1, j2, j3]` in radians; the joints follow at the arm's joint speed (a position controller, as in ros2_control). Blocked moves count one collision per contact without ending the run |
 | `create_publisher(Bool, "/arm/gripper", 10)` | `Bool(data=True)` grabs, `False` releases (waits for the box to land) |
-| `create_client(MoveTo, "/arm/move_to")` | `client.call(MoveTo.Request())` with `x`, `y`, and `angle` (radians, default -π/2) moves the tip with inverse kinematics and returns `success` and `message`; `call_async()` returns a future |
-| `create_subscription(JointState, "/joint_states", cb, 10)` | `name`, `position` (radians), `velocity` |
-| `create_subscription(Point, "/arm/box" \| "/arm/target" \| "/arm/tip", cb, 10)` | Box center, target zone center, gripper tip |
+| `create_client(MoveTo, "/arm/move_to")` | `client.call(MoveTo.Request())` with `x`, `y`, and `z` moves the tip with inverse kinematics and returns `success` and `message`; `call_async()` returns a future |
+| `create_subscription(JointState, "/joint_states", cb, 10)` | `name` (base, shoulder, elbow), `position` (radians), `velocity` |
+| `create_subscription(Point, "/arm/box" \| "/arm/target" \| "/arm/tip", cb, 10)` | Box center, target pad center, gripper tip (x, y, z) |
 | `rclpy.spin(node)` | Runs in 0.05 s steps and ends once the box rests in the target zone |
 
-Arm blocks: 상자 위로 (height), 목표 구역 위로 (height), 그 자리에서 높이, 좌표로 이동 (x, y), 관절 각도 (j1, j2, j3), 집기, 놓기, plus 반복/끝, 기다리기, and 로그 출력.
+Arm blocks: 상자 위로 (height), 목표 구역 위로 (height), 그 자리에서 높이, 좌표로 이동 (x, y, z), 관절 (base, shoulder, elbow), 집기, 놓기, plus 반복/끝, 기다리기, and 로그 출력.
 
 Arm runs have their own leaderboard (`lab=arm`), scored as `max(0, round(10,000 - joint_travel_deg × 2 - seconds × 15 - collisions × 1,500))`, and the same three-failure AI tips as the driving robot, with an arm-specific prompt.
 
