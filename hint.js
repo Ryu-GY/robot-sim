@@ -67,8 +67,12 @@ function hintClient() {
 
 // Gemini rejects requests from the Render server's region, so in production the call goes through a
 // small Vercel function in the US (api/gemini.js). Without HINT_PROXY_URL the SDK calls Gemini directly.
-const proxyUrl = () => process.env.HINT_PROXY_URL || "";
-const proxyReady = () => Boolean(proxyUrl() && process.env.HINT_PROXY_SECRET);
+// On Render (RENDER=true is set by the platform) the relay is used by default. The shared secret is
+// derived from the Gemini key, so the only setting the relay needs is GEMINI_API_KEY on both sides.
+const DEFAULT_PROXY_URL = "https://robot-sim-psi.vercel.app/api/gemini.js";
+const proxyUrl = () => process.env.HINT_PROXY_URL || (process.env.RENDER ? DEFAULT_PROXY_URL : "");
+const proxySecret = () => process.env.HINT_PROXY_SECRET || (process.env.GEMINI_API_KEY ? require("node:crypto").createHmac("sha256", process.env.GEMINI_API_KEY).update("roboscript-hint-relay-v1").digest("hex") : "");
+const proxyReady = () => Boolean(proxyUrl() && proxySecret());
 
 function hintsEnabled() {
   return proxyReady() || Boolean(process.env.GEMINI_API_KEY);
@@ -81,7 +85,7 @@ class RelayError extends Error {
 async function generateViaProxy(model, contents, systemInstruction, maxOutputTokens) {
   const response = await fetch(proxyUrl(), {
     method: "POST",
-    headers: { "Content-Type": "application/json", "x-hint-proxy-secret": process.env.HINT_PROXY_SECRET },
+    headers: { "Content-Type": "application/json", "x-hint-proxy-secret": proxySecret() },
     body: JSON.stringify({ model, contents, systemInstruction, maxOutputTokens }),
     signal: AbortSignal.timeout(60000)
   });

@@ -1,9 +1,15 @@
 // Vercel function (US region) that relays AI-tip requests from the Render API to the Gemini API,
 // because Gemini rejects calls from the Render server's location. Only the Render server knows
-// HINT_PROXY_SECRET; the browser never calls this endpoint.
+// the shared secret (HINT_PROXY_SECRET, or by default an HMAC derived from GEMINI_API_KEY);
+// the browser never calls this endpoint.
 const crypto = require("node:crypto");
 
 const MAX_TEXT = 40000;
+
+function expectedSecret() {
+  if (process.env.HINT_PROXY_SECRET) return process.env.HINT_PROXY_SECRET;
+  return crypto.createHmac("sha256", process.env.GEMINI_API_KEY).update("roboscript-hint-relay-v1").digest("hex");
+}
 
 function sameSecret(given, expected) {
   const a = Buffer.from(String(given || ""));
@@ -14,8 +20,8 @@ function sameSecret(given, expected) {
 module.exports = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
-  if (!process.env.GEMINI_API_KEY || !process.env.HINT_PROXY_SECRET) return res.status(503).json({ error: "Proxy is not configured" });
-  if (!sameSecret(req.headers["x-hint-proxy-secret"], process.env.HINT_PROXY_SECRET)) return res.status(401).json({ error: "Unauthorized" });
+  if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: "Proxy is not configured" });
+  if (!sameSecret(req.headers["x-hint-proxy-secret"], expectedSecret())) return res.status(401).json({ error: "Unauthorized" });
 
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const model = String(body.model || "");
