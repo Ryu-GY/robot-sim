@@ -549,24 +549,50 @@
     ctx.font = "12px Consolas, monospace";
     ctx.fillText("tip (" + Math.round(tip.x) + ", " + Math.round(tip.y) + ", " + Math.round(tip.z) + ")", 14, 22);
     ctx.textAlign = "right";
-    ctx.fillText("드래그: 시점 회전 · 더블클릭: 원래 시점", W - 14, 22);
+    ctx.fillText("드래그: 시점 회전 · 더블클릭: 기본 시점", W - 14, 22);
   }
+
+  // preset views with a short eased transition; dragging leaves the presets
+  const VIEWS = { default: CAMERA_DEFAULT, front: { yaw: 0, pitch: 0.22 }, side: { yaw: -Math.PI / 2, pitch: 0.22 }, top: { yaw: 0, pitch: 1.5 } };
+  const viewButtons = Array.from(document.querySelectorAll("#armPage .view-switch button"));
+  let cameraTween = 0;
+  function markView(name) { viewButtons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.view === name))); }
+  function setView(name) {
+    const target = VIEWS[name];
+    if (!target) return;
+    markView(name);
+    const from = { yaw: cam.yaw, pitch: cam.pitch };
+    let dyaw = ((target.yaw - from.yaw) % (Math.PI * 2) + Math.PI * 3) % (Math.PI * 2) - Math.PI;
+    const token = ++cameraTween;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { cam.yaw = from.yaw + dyaw; cam.pitch = target.pitch; draw(); return; }
+    const start = performance.now();
+    const animate = now => {
+      if (token !== cameraTween) return;
+      const k = Math.min(1, (now - start) / 380), e = 1 - (1 - k) ** 3;
+      cam.yaw = from.yaw + dyaw * e;
+      cam.pitch = from.pitch + (target.pitch - from.pitch) * e;
+      draw();
+      if (k < 1) requestAnimationFrame(animate);
+    };
+    requestAnimationFrame(animate);
+  }
+  viewButtons.forEach(button => button.addEventListener("click", () => setView(button.dataset.view)));
 
   // orbit the camera by dragging; touch drags only turn left/right so the page can still scroll
   let dragStart = null;
   cv.style.touchAction = "pan-y";
   cv.style.cursor = "grab";
-  cv.addEventListener("pointerdown", event => { dragStart = { x: event.clientX, y: event.clientY, yaw: cam.yaw, pitch: cam.pitch, touch: event.pointerType === "touch" }; cv.setPointerCapture(event.pointerId); cv.style.cursor = "grabbing"; });
+  cv.addEventListener("pointerdown", event => { cameraTween++; markView(""); dragStart = { x: event.clientX, y: event.clientY, yaw: cam.yaw, pitch: cam.pitch, touch: event.pointerType === "touch" }; cv.setPointerCapture(event.pointerId); cv.style.cursor = "grabbing"; });
   cv.addEventListener("pointermove", event => {
     if (!dragStart) return;
     cam.yaw = dragStart.yaw - (event.clientX - dragStart.x) * 0.008;
-    if (!dragStart.touch) cam.pitch = Math.max(0.12, Math.min(1.25, dragStart.pitch + (event.clientY - dragStart.y) * 0.006));
+    if (!dragStart.touch) cam.pitch = Math.max(0.12, Math.min(1.5, dragStart.pitch + (event.clientY - dragStart.y) * 0.006));
     draw();
   });
   const endDrag = () => { dragStart = null; cv.style.cursor = "grab"; };
   cv.addEventListener("pointerup", endDrag);
   cv.addEventListener("pointercancel", endDrag);
-  cv.addEventListener("dblclick", () => { cam.yaw = CAMERA_DEFAULT.yaw; cam.pitch = CAMERA_DEFAULT.pitch; draw(); });
+  cv.addEventListener("dblclick", () => setView("default"));
 
   function frame(t) {
     if (!st.last) st.last = t;

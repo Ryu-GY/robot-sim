@@ -39,7 +39,7 @@ Pages switch through `history.state`, so the address bar always stays at `/`; re
 
 A 3D arm with three joints, programmed in Python, ROS 2, or blocks: a base that turns (j1), a shoulder (j2, 200 px link), and an elbow (j3, 170 px link). The wrist keeps the 60 px gripper pointing straight down, so moving between two spots turns the base instead of swinging the arm over the top. The mission is to pick up the box on the left, carry it over the wall behind the base, and set it down on the target pad on the right. **새로 배치** moves the box and the pad.
 
-Coordinates follow ROS: px with the origin on the floor below the base, x to the right, y away from the viewer, and z up; the shoulder sits at z = 40. The scene is drawn with a small perspective renderer on the 2D canvas (no 3D library, so the CSP stays `script-src 'self'`); drag to orbit the camera and double-click to reset it.
+Coordinates follow ROS: px with the origin on the floor below the base, x to the right, y away from the viewer, and z up; the shoulder sits at z = 40. The scene is drawn with a small perspective renderer on the 2D canvas (no 3D library, so the CSP stays `script-src 'self'`); drag to orbit the camera, use the 기본 / 정면 / 옆 / 위 buttons under the scene to switch to a preset view, and double-click to return to the default view.
 
 | Arm API | Result |
 |---|---|
