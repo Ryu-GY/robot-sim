@@ -1,6 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["iad1"],
   "builds": [
+    {
+      "src": "api/gemini.js",
+      "use": "@vercel/node"
+    },
     {
       "src": "index.html",
       "use": "@vercel/static"

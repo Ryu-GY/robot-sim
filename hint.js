@@ -65,8 +65,40 @@ function hintClient() {
   return client;
 }
 
+// Gemini rejects requests from the Render server's region, so in production the call goes through a
+// small Vercel function in the US (api/gemini.js). Without HINT_PROXY_URL the SDK calls Gemini directly.
+const proxyUrl = () => process.env.HINT_PROXY_URL || "";
+const proxyReady = () => Boolean(proxyUrl() && process.env.HINT_PROXY_SECRET);
+
 function hintsEnabled() {
-  return Boolean(process.env.GEMINI_API_KEY);
+  return proxyReady() || Boolean(process.env.GEMINI_API_KEY);
+}
+
+class RelayError extends Error {
+  constructor(status, message) { super(message); this.relayStatus = status; }
+}
+
+async function generateViaProxy(model, contents, systemInstruction, maxOutputTokens) {
+  const response = await fetch(proxyUrl(), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-hint-proxy-secret": process.env.HINT_PROXY_SECRET },
+    body: JSON.stringify({ model, contents, systemInstruction, maxOutputTokens }),
+    signal: AbortSignal.timeout(60000)
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new RelayError(data.upstreamStatus || response.status, data.error || "relay failed");
+  return { text: String(data.text || ""), blockReason: data.blockReason || null };
+}
+
+async function generate(contents, systemInstruction) {
+  if (proxyReady()) return generateViaProxy(HINT_MODEL, contents, systemInstruction, 4096);
+  const ai = hintClient();
+  const response = await ai.models.generateContent({
+    model: HINT_MODEL,
+    contents,
+    config: { systemInstruction, maxOutputTokens: 4096, abortSignal: AbortSignal.timeout(60000) }
+  });
+  return { text: String(response.text || ""), blockReason: response.promptFeedback && response.promptFeedback.blockReason || null };
 }
 
 const clampText = (value, max) => String(value == null ? "" : value).slice(0, max);
@@ -236,28 +268,19 @@ function buildLineMessage(request) {
 }
 
 async function requestHint(body) {
-  const ai = hintClient();
-  if (!ai) {
+  if (!hintsEnabled()) {
     const error = new Error("AI 조언이 아직 설정되지 않았어요.");
     error.status = 503;
     throw error;
   }
   const request = normalizeHintRequest(body);
-  const response = await ai.models.generateContent({
-    model: HINT_MODEL,
-    contents: buildUserMessage(request),
-    config: {
-      systemInstruction: systemPrompt(request.lab),
-      maxOutputTokens: 4096,
-      abortSignal: AbortSignal.timeout(60000)
-    }
-  });
-  if (response.promptFeedback && response.promptFeedback.blockReason) {
+  const response = await generate(buildUserMessage(request), systemPrompt(request.lab));
+  if (response.blockReason) {
     const error = new Error("이번 실행은 AI 조언을 만들 수 없었어요.");
     error.status = 422;
     throw error;
   }
-  const text = String(response.text || "").trim();
+  const text = response.text.trim();
   if (!text) {
     const error = new Error("AI 조언을 만들지 못했어요. 잠시 후 다시 시도해 주세요.");
     error.status = 502;
@@ -268,7 +291,8 @@ async function requestHint(body) {
 
 // Map SDK failures to short messages the page can show without leaking details.
 function hintErrorStatus(error) {
-  if (error instanceof ApiError) {
+  if (error instanceof ApiError || error instanceof RelayError) {
+    if (error instanceof RelayError) error = { status: error.relayStatus };
     if (error.status === 429) return { status: 429, message: "AI 조언 요청이 많아요. 잠시 후 다시 시도해 주세요." };
     if (error.status === 400 || error.status === 401 || error.status === 403) return { status: 503, message: "AI 조언 설정을 확인해야 해요." };
     return { status: 502, message: "AI 조언을 만들지 못했어요. 잠시 후 다시 시도해 주세요." };
