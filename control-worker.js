@@ -639,7 +639,8 @@ function isPlainObject(value) {
   return proto !== null && Object.getPrototypeOf(proto) === null;
 }
 
-async function runProgram(source, robot) {
+async function runProgram(source, robot, language) {
+  const ros = language === "ros2";
   const program = parseProgram(source);
   if (!program.length) throw Error("실행할 코드가 없어요.");
   let steps = 0;
@@ -694,11 +695,153 @@ async function runProgram(source, robot) {
   const sleep = async (args, line) => { await robot.wait(number(args[0], line, "sleep()") * 1000); return null; };
   const logOut = async args => { say(args); return null; };
   const logger = { info: logOut, warn: logOut, warning: logOut, error: logOut, debug: logOut };
+
+  // ---- ROS 2 mode: topics, timers and rclpy.spin on top of the simulator ----
+  // /cmd_vel takes Twist (linear.x px/s, angular.z rad/s, positive = turn left as in ROS),
+  // /scan publishes LaserScan (ranges from right to left), /odom publishes Odometry (y axis up).
+  const SPIN_DT = 0.05;
+  const SCAN_ANGLES = [-72, -36, 0, 36, 72].map(deg => deg * Math.PI / 180);
+  const rosState = { time: 0, cmd: { v: 0, w: 0 }, published: false, shutdown: false, subs: [], timers: [] };
+  const msgClasses = new Map();
+  const msgClass = name => {
+    if (!msgClasses.has(name)) msgClasses.set(name, new PyClass(name, null, new Map()));
+    return msgClasses.get(name);
+  };
+  const makeMsg = (name, fields) => {
+    const instance = new PyInstance(msgClass(name));
+    for (const [key, value] of Object.entries(fields)) instance.attrs.set(key, value);
+    return instance;
+  };
+  const vector3 = (x = 0, y = 0, z = 0) => makeMsg("Vector3", { x, y, z });
+  const Vector3 = msgClass("Vector3");
+  Vector3.attrs.set("__init__", async (args, line, kwargs) => {
+    ["x", "y", "z"].forEach((key, i) => args[0].attrs.set(key, number(args[i + 1] ?? kwargs[key] ?? 0, line, "Vector3." + key)));
+    return null;
+  });
+  const Twist = msgClass("Twist");
+  Twist.attrs.set("__init__", async (args, line, kwargs) => {
+    args[0].attrs.set("linear", kwargs.linear || vector3());
+    args[0].attrs.set("angular", kwargs.angular || vector3());
+    return null;
+  });
+  const LaserScan = msgClass("LaserScan");
+  const Odometry = msgClass("Odometry");
+  const topicName = (topic, line) => {
+    if (typeof topic !== "string" || !topic) throw typedError("TypeError", line, "토픽 이름은 '/cmd_vel'처럼 문자열이어야 해요.");
+    return topic.startsWith("/") ? topic : "/" + topic;
+  };
+  const vectorPart = (msg, part, axis, line) => {
+    const vector = msg.attrs.get(part);
+    const value = vector instanceof PyInstance ? vector.attrs.get(axis) : undefined;
+    return number(value ?? 0, line, "Twist." + part + "." + axis);
+  };
+  const publish = (topic, msg, line) => {
+    if (topic !== "/cmd_vel") return;
+    if (!(msg instanceof PyInstance) || msg.cls !== Twist) throw typedError("TypeError", line, "/cmd_vel에는 Twist 메시지를 보내야 해요.");
+    rosState.cmd = { v: vectorPart(msg, "linear", "x", line), w: vectorPart(msg, "angular", "z", line) };
+    rosState.published = true;
+  };
+  const scanMsg = distances => {
+    const ranges = distances.slice().reverse();
+    return makeMsg("LaserScan", {
+      ranges,
+      angle_min: SCAN_ANGLES[0],
+      angle_max: SCAN_ANGLES[SCAN_ANGLES.length - 1],
+      angle_increment: SCAN_ANGLES[1] - SCAN_ANGLES[0],
+      range_min: 0,
+      range_max: 248
+    });
+  };
+  const odomMsg = pose => {
+    const yaw = Math.atan2(Math.sin(-pose.a * Math.PI / 180), Math.cos(-pose.a * Math.PI / 180));
+    const position = makeMsg("Point", { x: pose.x, y: 540 - pose.y, z: 0 });
+    const orientation = makeMsg("Quaternion", { x: 0, y: 0, z: Math.sin(yaw / 2), w: Math.cos(yaw / 2) });
+    const poseMsg = makeMsg("Pose", { position, orientation });
+    const twistMsg = makeMsg("Twist", { linear: vector3(rosState.cmd.v), angular: vector3(0, 0, rosState.cmd.w) });
+    return makeMsg("Odometry", { pose: makeMsg("PoseWithCovariance", { pose: poseMsg }), twist: makeMsg("TwistWithCovariance", { twist: twistMsg }) });
+  };
+  const KNOWN_SUBSCRIPTIONS = { "/scan": LaserScan, "/odom": Odometry };
   const NodeClass = new PyClass("Node", null, new Map(Object.entries({
-    __init__: async args => { if (args[0] instanceof PyInstance) args[0].attrs.set("robot", robotApi); return null; },
+    __init__: async (args, line) => {
+      if (args[0] instanceof PyInstance) args[0].attrs.set("_node_name", args.length > 1 ? formatValue(args[1]) : "node");
+      return null;
+    },
+    get_name: async args => args[0].attrs.get("_node_name") || "node",
     get_logger: async () => logger,
+    create_publisher: async (args, line) => {
+      const topic = topicName(args[2], line);
+      if (topic === "/cmd_vel" && args[1] !== Twist) throw typedError("TypeError", line, "/cmd_vel 퍼블리셔는 Twist 타입으로 만들어야 해요.");
+      return makeMsg("Publisher", { topic, publish: async (publishArgs, at) => { publish(topic, publishArgs[0], at); return null; } });
+    },
+    create_subscription: async (args, line) => {
+      const topic = topicName(args[2], line);
+      if (!KNOWN_SUBSCRIPTIONS[topic]) throw typedError("ValueError", line, "구독할 수 있는 토픽은 /scan(LaserScan), /odom(Odometry)이에요.");
+      if (args[1] !== KNOWN_SUBSCRIPTIONS[topic]) throw typedError("TypeError", line, topic + " 토픽은 " + KNOWN_SUBSCRIPTIONS[topic].name + " 타입으로 구독해야 해요.");
+      if (!isCallable(args[3])) throw typedError("TypeError", line, "create_subscription()의 세 번째 값은 콜백 함수여야 해요.");
+      const subscription = { topic, callback: args[3] };
+      rosState.subs.push(subscription);
+      return makeMsg("Subscription", { topic });
+    },
+    create_timer: async (args, line) => {
+      const period = number(args[1], line, "create_timer() 주기");
+      if (!(period >= 0.02)) throw typedError("ValueError", line, "타이머 주기는 0.02초 이상이어야 해요.");
+      if (!isCallable(args[2])) throw typedError("TypeError", line, "create_timer()의 두 번째 값은 콜백 함수여야 해요.");
+      const timer = { period, callback: args[2], next: rosState.time + period, cancelled: false };
+      rosState.timers.push(timer);
+      return makeMsg("Timer", { cancel: async () => { timer.cancelled = true; return null; } });
+    },
     destroy_node: async () => null
   })));
+
+  async function rosStep(dt, line) {
+    tick(line);
+    if (rosState.subs.some(sub => sub.topic === "/scan")) {
+      const msg = scanMsg(await robot.sense());
+      for (const sub of rosState.subs.filter(item => item.topic === "/scan")) await call(sub.callback, [msg], {}, line);
+    }
+    if (rosState.subs.some(sub => sub.topic === "/odom")) {
+      const msg = odomMsg(await robot.pose());
+      for (const sub of rosState.subs.filter(item => item.topic === "/odom")) await call(sub.callback, [msg], {}, line);
+    }
+    rosState.time += dt;
+    for (const timer of rosState.timers) {
+      let fired = 0;
+      while (!timer.cancelled && !rosState.shutdown && rosState.time + 1e-9 >= timer.next && fired++ < 20) {
+        timer.next += timer.period;
+        await call(timer.callback, [], {}, line);
+      }
+    }
+    if (rosState.shutdown) return;
+    await robot.drive(rosState.cmd.v, rosState.cmd.w, dt);
+  }
+
+  const rclpy = {
+    init: async () => { rosState.shutdown = false; return null; },
+    ok: async () => !rosState.shutdown,
+    shutdown: async () => { rosState.shutdown = true; return null; },
+    spin_once: async (args, line, kwargs) => {
+      const timeout = kwargs.timeout_sec !== undefined ? number(kwargs.timeout_sec, line, "timeout_sec") : SPIN_DT;
+      await rosStep(Math.max(0.02, Math.min(0.5, timeout)), line);
+      return null;
+    },
+    spin: async (args, line) => {
+      if (!(args[0] instanceof PyInstance)) throw typedError("TypeError", line, "rclpy.spin()에는 노드를 넣어야 해요.");
+      let warned = false;
+      while (!rosState.shutdown) {
+        await rosStep(SPIN_DT, line);
+        if (await robot.atGoal()) {
+          say(["목표에 도착해서 spin을 마쳤어요."]);
+          break;
+        }
+        if (!warned && !rosState.published && rosState.time >= 2) {
+          warned = true;
+          say(["/cmd_vel에 아직 Twist 메시지가 없어요. create_publisher()와 publish()를 확인해 보세요."]);
+        }
+      }
+      return null;
+    }
+  };
+  rclpy.node = { Node: NodeClass };
 
   const ExceptionClass = new PyClass("Exception", null, new Map(Object.entries({
     __init__: async args => { if (args[0] instanceof PyInstance) args[0].attrs.set("args", tuple(args.slice(1))); return null; }
@@ -766,9 +909,6 @@ async function runProgram(source, robot) {
 
   const builtins = new Map(Object.entries({
     ...exceptionClasses,
-    robot: robotApi,
-    node: { robot: robotApi },
-    Node: NodeClass,
     __name__: "__main__",
     print: async (args, line, kwargs) => { say(args, typeof kwargs.sep === "string" ? kwargs.sep : " "); return null; },
     len: async (args, line) => {
@@ -870,7 +1010,16 @@ async function runProgram(source, robot) {
     },
     time: { sleep },
     asyncio: { sleep },
-    rclpy: { init: async () => null, shutdown: async () => null, spin: async () => null, spin_once: async () => null, node: { Node: NodeClass } }
+    ...(ros
+      ? {
+          rclpy,
+          Node: NodeClass,
+          Twist, Vector3, LaserScan, Odometry,
+          geometry_msgs: { msg: { Twist, Vector3 } },
+          sensor_msgs: { msg: { LaserScan } },
+          nav_msgs: { msg: { Odometry } }
+        }
+      : { robot: robotApi })
   }));
 
   async function sortItems(list, kwargs, line) {
@@ -886,6 +1035,8 @@ async function runProgram(source, robot) {
   const lookup = (scope, name, line) => {
     for (let current = scope; current; current = current.parent) if (current.vars.has(name)) return current.vars.get(name);
     if (builtins.has(name)) return builtins.get(name);
+    if (ros && name === "robot") throw typedError("NameError", line, "ROS 2 모드에서는 robot 대신 /cmd_vel 토픽에 Twist를 보내서 움직여요. '예제 불러오기'로 구조를 확인해 보세요.");
+    if (!ros && ["rclpy", "Node", "Twist", "LaserScan", "Odometry"].includes(name)) throw typedError("NameError", line, "'" + name + "'은(는) ROS 2 모드에서 쓸 수 있어요. Python 모드에서는 robot.forward() 같은 명령을 써 주세요.");
     throw typedError("NameError", line, "'" + name + "'이(가) 정의되지 않았어요.");
   };
   const setVar = (scope, name, value) => {
@@ -1538,6 +1689,8 @@ onmessage = event => {
     scan: () => ask("scan", []),
     sense: () => ask("scan", [true]),
     atGoal: () => ask("goal", []),
+    pose: () => ask("pose", []),
+    drive: (v, w, seconds) => ask("drive", [v, w, seconds]),
     setSpeed: speed => ask("speed", [speed]),
     wait: milliseconds => {
       const value = Math.max(0, Number(milliseconds) || 0);
@@ -1549,7 +1702,7 @@ onmessage = event => {
   try {
     const execution = message.language === "blocks"
       ? executeOperations(parseBlocks(message.blocks), robot)
-      : runProgram(String(message.code || ""), robot);
+      : runProgram(String(message.code || ""), robot, message.language);
     Promise.resolve(execution).then(() => {
       active = false;
       postMessage({ type: "done" });

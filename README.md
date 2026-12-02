@@ -28,21 +28,31 @@ The Render free web service can spin down when idle. The free Postgres database 
 
 ## Robot control languages
 
-- ROS 2 is selected by default. This is a browser-side ROS-style adapter for the simulator's robot API; it does not start a native ROS 2 / `rclpy` runtime.
-- Python mode executes robot commands through the simulator API. In block mode, drag command blocks from the themed palette into the workspace; drop them between blocks to build or reorder a command stack.
+- ROS 2 is selected by default. It works like a real `rclpy` node: publish `Twist` velocities to `/cmd_vel`, subscribe to `/scan` and `/odom`, and run timers with `rclpy.spin()`. It is a browser-side imitation of the ROS 2 API, not a native ROS 2 runtime.
+- Python mode runs simple robot commands one after another (`robot.forward(px)`, `robot.turn(deg)`, ...). In block mode, drag command blocks from the themed palette into the workspace; drop them between blocks to build or reorder a command stack.
 - The editors start empty; the **예제 불러오기** button loads the example for the selected language.
 
 ### Code modes (ROS 2 and Python)
 
-Both code modes run a Python subset inside a Web Worker (`control-worker.js`); nothing is passed to `eval`. `await` is optional, and `import` lines are ignored.
+Both code modes run the same Python subset inside a Web Worker (`control-worker.js`); nothing is passed to `eval`. `await` is accepted and ignored, and `import` lines are ignored. Python mode exposes `robot`; ROS 2 mode exposes `rclpy`, `Node`, and the message types instead, and `robot` is not available there.
 
 - Statements: variables and tuple unpacking (`a, b = b, a`), `+=` and friends, `if`/`elif`/`else`, `while`, `for … in`, `break`/`continue`/`pass`, `def`/`async def` with defaults, `*args`, `**kwargs` and `return`, `lambda`, `class` with single inheritance and `super()`, `try`/`except`/`else`/`finally`, `raise`, `assert`, `del`, `global`
 - Values: numbers, strings, `True`/`False`/`None`, lists, tuples, dicts, slices (`a[1:3]`, `a[::-1]`), list and dict comprehensions, f-strings, `str.format()` and `%` formatting
 - Built-ins: `print`, `len`, `range`, `enumerate`, `zip`, `sorted`, `reversed`, `min`, `max`, `sum`, `abs`, `round`, `pow`, `int`, `float`, `str`, `bool`, `list`, `tuple`, `dict`, `isinstance`, `hasattr`, `getattr`, `setattr`, common string/list/dict methods, the standard exception classes, `math`, `time.sleep`, and `asyncio.sleep`
-- ROS 2 style: `class MyNode(Node)` works; `self.robot` is the robot, `self.get_logger().info()` writes to the run log, and `rclpy.init()`/`spin()`/`shutdown()` are no-ops
 - Not supported: sets, `with`, generators/`yield`, decorators, multiple inheritance, and real module imports
 
-| Robot API | Result |
+| ROS 2 API | Result |
+|---|---|
+| `self.create_publisher(Twist, "/cmd_vel", 10)` | Publisher for velocity commands; `publish(Twist())` sets `linear.x` (px/s, ±150) and `angular.z` (rad/s, ±2.5, positive turns left as in ROS) |
+| `self.create_subscription(LaserScan, "/scan", cb, 10)` | `msg.ranges` holds 5 distances in px ordered right to left (`angle_min` -72° to `angle_max` +72°); `ranges[2]` is straight ahead |
+| `self.create_subscription(Odometry, "/odom", cb, 10)` | `msg.pose.pose.position` (y axis up: start (100, 80), battery (780, 440)) and `orientation` as a quaternion |
+| `self.create_timer(period, cb)` | Calls `cb` every `period` seconds of simulated time (0.02 s or more) |
+| `rclpy.spin(node)` / `rclpy.spin_once(node, timeout_sec=0.1)` | Runs subscriptions, timers, and motion in 0.05 s steps; `spin` ends when the robot reaches the battery or `rclpy.shutdown()` is called |
+| `self.get_logger().info(...)` | Writes to the run log |
+
+The robot keeps driving at the last published velocity. In ROS 2 mode a wall stops the robot without ending the run (each new contact counts as a collision); in Python mode a collision stops the command with an error.
+
+| Python API | Result |
 |---|---|
 | `robot.forward(px)` / `robot.turn(deg)` | Move or turn in place (negative values go backward or left) |
 | `robot.scan()` | Distances in px for `[left, front-left, front, front-right, right]`, up to 250 px |
