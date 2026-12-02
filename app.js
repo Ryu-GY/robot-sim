@@ -16,12 +16,13 @@ const PALETTES={
  neon:{scene:"#f1eaf5",grid:"#d5c6df",boundary:"#9b6bb866",sensor:"#216f8270",trail:"#9b6db8a0",goalFill:"#76558f1c",goal:"#76558f",goalCore:"#54d9ee",wall:"#fffdf9",wallStroke:"#b9a9c2",wallTop:"#eee4f3",wallSide:"#b7a5c2",wallSeam:"#76558f22",wallHighlight:"#ffffff",wallShadow:"#58426a33",wallLabel:"#65526f",robotGlow:"#76558f25",robot:"#76558f",robotEye:"#fffdf9",goalLabel:"#675476",startLabel:"#9b6089"}
 };const $=id=>document.getElementById(id), cv=$("world"), c=cv.getContext("2d");
 const s={x:START.x,y:START.y,a:0,trail:[{x:START.x,y:START.y}],scan:[],distance:0,time:0,scoredTime:0,walkTime:0,motionAge:0,motionStartPose:null,walkBlendFrom:null,walkBlendAge:0,hits:0,driveContact:false,speed:1,running:false,reached:false,motion:null,worker:null,watchdog:null,last:0};
+// Driving-robot images load the first time the simulator opens; the concept art is only a fallback.
 const robotConcept=new Image();
-robotConcept.src="./assets/tin-can-robot-concept.png";
 const robotSprites=new Image();
-robotSprites.src="./assets/robot-walk-cycle.png";
 const batteryGoal=new Image();
-batteryGoal.src="./assets/battery-goal.png";
+robotSprites.onerror=()=>{if(!robotConcept.src)robotConcept.src="./assets/tin-can-robot-concept.webp"};
+[robotSprites,batteryGoal,robotConcept].forEach(img=>img.addEventListener("load",()=>draw()));
+function loadDriveImages(){if(robotSprites.src)return;robotSprites.src="./assets/robot-walk-cycle.webp";batteryGoal.src="./assets/battery-goal.webp"}
 const ROBOT_DIRECTION_ROWS=[3,0,2,1];
 function walkColumn(){return 1+Math.floor(s.walkTime*8)%4}
 function drawRobotFrame(angle,column,opacity){
@@ -319,7 +320,7 @@ function showPage(name) {
   mypagePage.hidden = name !== "mypage";
   adminPage.hidden = name !== "admin";
   armPage.hidden = name !== "arm";
-  if (name === "drive") requestAnimationFrame(resize);
+  if (name === "drive") { loadDriveImages(); requestAnimationFrame(resize); }
   if (name === "arm" && window.armLab) window.armLab.show();
 }
 function openLab(lab) {

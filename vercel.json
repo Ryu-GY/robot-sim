@@ -48,6 +48,18 @@
     {
       "src": "site.webmanifest",
       "use": "@vercel/static"
+    },
+    {
+      "src": "assets/robot-walk-cycle.webp",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "assets/battery-goal.webp",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "assets/tin-can-robot-concept.webp",
+      "use": "@vercel/static"
     }
   ],
   "rewrites": [
