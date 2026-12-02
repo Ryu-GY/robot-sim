@@ -46,6 +46,18 @@ const LINE_RULES = [
   "- 실행은 60초가 지나면 자동으로 멈춰."
 ].join("\n");
 
+const MAZE_RULES = [
+  "시뮬레이터 규칙 (미로 탐색):",
+  "- 미로는 가로 16칸, 세로 9칸이고 한 칸은 50px이야. 칸 좌표는 (열, 행)이고 왼쪽 위 (0, 0)이 START, 오른쪽 아래 (15, 8)이 출구야. 매번 무작위로 만든 미로이고 모든 칸이 한 길로 이어져 있어(순환 없음).",
+  "- 로봇은 칸 단위로만 움직여. 한 칸 전진에 0.15초, 90° 회전에 0.1초가 걸려. 방향은 0°(오른쪽), 90°(아래), 180°(왼쪽), 270°(위)야. 앞이 벽인데 전진하면 '벽 충돌'로 1회 기록되고 제자리에 있어.",
+  "- 로봇은 미로 전체를 모르고 왼쪽·앞·오른쪽 거리 센서만 있어. 거리는 칸 가운데에서 벽까지 px라서 25면 바로 옆이 벽, 75면 한 칸 뚫려 있고 그다음이 벽이야. 50보다 크면 그쪽이 뚫려 있어.",
+  "- Python 모드: maze.forward(cells=1)는 앞으로 이동하고 벽에 막히면 False를 돌려줘, maze.turn_left()/turn_right()는 90° 회전, maze.distances()는 [왼쪽, 앞, 오른쪽] 거리, maze.wall_left()/wall_front()/wall_right()는 벽 여부, maze.position()은 (열, 행, 방향), maze.goal()은 출구 칸, maze.at_goal()은 도착 여부야.",
+  "- ROS 2 모드: create_publisher(Twist, '/cmd_vel', 10)로 보내는 Twist 한 번이 동작 한 번이야. angular.z가 양수면 왼쪽, 음수면 오른쪽으로 90° 돌고, 그다음 linear.x가 양수면 한 칸 전진해. 뒤로는 못 가. create_subscription(LaserScan, '/scan', cb, 10)의 msg.ranges는 [오른쪽, 앞, 왼쪽] 거리(px)야. /odom(Odometry)도 구독할 수 있어. rclpy.spin은 0.05초마다 콜백을 부르고 출구에 도착하면 끝나.",
+  "- 블록 모드: 출구에 도착할 때까지 반복, 만약 [왼쪽/앞/오른쪽]이 뚫려 있으면/아니면/끝, 앞으로 N칸, 왼쪽으로 돌기, 오른쪽으로 돌기, 반복, 기다리기 블록을 써.",
+  "- 대표 전략은 오른손(또는 왼손) 법칙이야: 오른쪽이 뚫려 있으면 오른쪽으로 돌아 전진, 아니면 앞이 뚫려 있으면 전진, 둘 다 막혔으면 왼쪽으로 돌기. 이 미로에서는 이 방법으로 항상 출구에 갈 수 있어.",
+  "- 실행은 90초가 지나면 자동으로 멈춰."
+].join("\n");
+
 const ANSWER_RULES = [
   "- 한국어 '~해요' 체로, 4문장 이내로 써.",
   "- 첫 문장은 가장 가능성 높은 실패 원인 하나를 숫자(좌표, 거리, 각도)를 들어 구체적으로 짚어.",
@@ -55,7 +67,7 @@ const ANSWER_RULES = [
 ].join("\n");
 
 function systemPrompt(lab) {
-  return [INTRO, lab === "arm" ? ARM_RULES : lab === "line" ? LINE_RULES : DRIVE_RULES, "답변 규칙:\n" + ANSWER_RULES].join("\n\n");
+  return [INTRO, lab === "arm" ? ARM_RULES : lab === "line" ? LINE_RULES : lab === "maze" ? MAZE_RULES : DRIVE_RULES, "답변 규칙:\n" + ANSWER_RULES].join("\n\n");
 }
 
 let client = null;
@@ -118,12 +130,26 @@ function normalizeHintRequest(body) {
   const blocks = Array.isArray(body.blocks) ? body.blocks.slice(0, MAX_BLOCKS).map(block => ({
     name: clampText(block && block.name, 20),
     value: Array.isArray(block && block.values) ? block.values.slice(0, 3).map(value => fine(value)).join(", ") : typeof (block && block.value) === "number" ? finite(block.value) : clampText(block && block.value, 60),
-    ...(block && block.sensor !== undefined ? { sensor: finite(block.sensor) } : {})
+    ...(block && block.sensor !== undefined ? { sensor: finite(block.sensor) } : {}),
+    ...(block && block.side !== undefined ? { side: finite(block.side) } : {})
   })) : [];
   const code = clampText(body.code, MAX_CODE);
   if (language === "blocks" ? !blocks.length : !code.trim()) throw new RangeError("분석할 코드가 없어요.");
   const point = value => ({ x: finite(value && value.x), y: finite(value && value.y) });
-  const lab = ["arm", "line"].includes(body.lab) ? body.lab : "drive";
+  const lab = ["arm", "line", "maze"].includes(body.lab) ? body.lab : "drive";
+  const mazeInfo = scene.maze && typeof scene.maze === "object" ? scene.maze : {};
+  const pair = value => (Array.isArray(value) ? value : []).slice(0, 2).map(item => Math.trunc(finite(item)));
+  const mazeScene = {
+    cols: Math.trunc(finite(mazeInfo.cols)),
+    rows: Math.trunc(finite(mazeInfo.rows)),
+    cell: pair(mazeInfo.cell),
+    heading: Math.trunc(finite(mazeInfo.heading)),
+    goal: pair(mazeInfo.goal),
+    distances: (Array.isArray(mazeInfo.distances) ? mazeInfo.distances : []).slice(0, 3).map(value => Math.trunc(finite(value))),
+    visited: Math.trunc(finite(mazeInfo.visited)),
+    moves: Math.trunc(finite(mazeInfo.moves)),
+    turns: Math.trunc(finite(mazeInfo.turns))
+  };
   const lineInfo = scene.line && typeof scene.line === "object" ? scene.line : {};
   const lineScene = {
     start: point(scene.start),
@@ -157,7 +183,7 @@ function normalizeHintRequest(body) {
       seconds: finite(outcome.seconds),
       logs: (Array.isArray(outcome.logs) ? outcome.logs : []).slice(-MAX_LOG_LINES).map(line => clampText(line, 200))
     },
-    scene: lab === "arm" ? armScene : lab === "line" ? lineScene : {
+    scene: lab === "arm" ? armScene : lab === "line" ? lineScene : lab === "maze" ? mazeScene : {
       start: point(scene.start),
       goal: { ...point(scene.goal), r: finite(scene.goal && scene.goal.r, 27) },
       robot: { ...point(scene.robot), angle: finite(scene.robot && scene.robot.angle) },
@@ -169,6 +195,7 @@ function normalizeHintRequest(body) {
 function buildUserMessage(request) {
   if (request.lab === "arm") return buildArmMessage(request);
   if (request.lab === "line") return buildLineMessage(request);
+  if (request.lab === "maze") return buildMazeMessage(request);
   const { scene, outcome } = request;
   const outcomeText = {
     error: "코드 실행 중 오류로 멈춤",
@@ -260,6 +287,40 @@ function buildLineMessage(request) {
     "멈춘 위치: (" + scene.robot.x + ", " + scene.robot.y + "), 방향 " + scene.robot.angle + "° (0°=오른쪽, 시계 방향 +), 선까지 " + scene.distanceToLine + "px" + (scene.offTrack ? ", 선을 벗어난 상태" : ""),
     "마지막 센서 값 [왼쪽 끝, 왼쪽, 가운데, 오른쪽, 오른쪽 끝]: [" + scene.sensors.join(", ") + "]",
     "주행 거리 " + outcome.distancePx + "px, 경과 " + outcome.seconds + "초, 선 이탈 " + outcome.collisions + "회",
+    "",
+    "<code>",
+    program,
+    "</code>",
+    "",
+    "<logs>",
+    outcome.logs.join("\n"),
+    "</logs>"
+  ].filter(line => line !== "").join("\n");
+}
+
+function buildMazeMessage(request) {
+  const { scene, outcome } = request;
+  const outcomeText = {
+    error: "코드 실행 중 오류로 멈춤",
+    incomplete: "코드는 끝까지 실행됐지만 출구에 도착하지 못함",
+    timeout: "90초 제한에 걸려 자동으로 멈춤"
+  }[outcome.kind];
+  const sides = ["왼쪽", "앞", "오른쪽"];
+  const program = request.language === "blocks"
+    ? request.blocks.map((block, i) => (i + 1) + ". " + block.name + (block.value !== "" ? " " + block.value : "") + (block.side !== undefined ? " (" + (sides[block.side] || block.side) + ")" : "")).join("\n")
+    : request.code;
+  return [
+    "실험: 미로 탐색",
+    "연속 실패 횟수: " + request.failures + "번",
+    "언어: " + { python: "Python", ros2: "ROS 2 (Python 문법)", blocks: "블록 코딩" }[request.language],
+    "",
+    "미로: " + scene.cols + " × " + scene.rows + "칸, 출구 (" + scene.goal.join(", ") + ")",
+    "",
+    "마지막 실행 결과: " + outcomeText,
+    outcome.error ? "오류 메시지: " + outcome.error : "",
+    "멈춘 칸: (" + scene.cell.join(", ") + "), 방향 " + scene.heading + "°",
+    "마지막 거리 센서 [왼쪽, 앞, 오른쪽]: [" + scene.distances.join(", ") + "] px",
+    "방문한 칸 " + scene.visited + "개, 전진 " + scene.moves + "번, 회전 " + scene.turns + "번, 벽 충돌 " + outcome.collisions + "회, 경과 " + outcome.seconds + "초",
     "",
     "<code>",
     program,

@@ -27,6 +27,10 @@
       "use": "@vercel/static"
     },
     {
+      "src": "maze.js",
+      "use": "@vercel/static"
+    },
+    {
       "src": "assets/robot-walk-cycle.png",
       "use": "@vercel/static"
     },

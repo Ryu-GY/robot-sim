@@ -24,6 +24,19 @@ robotSprites.onerror=()=>{if(!robotConcept.src)robotConcept.src="./assets/tin-ca
 [robotSprites,batteryGoal,robotConcept].forEach(img=>img.addEventListener("load",()=>draw()));
 function loadDriveImages(){if(robotSprites.src)return;robotSprites.src="./assets/robot-walk-cycle.webp";batteryGoal.src="./assets/battery-goal.webp"}
 const ROBOT_DIRECTION_ROWS=[3,0,2,1];
+// The line tracer and maze labs draw the same walking robot. angle: degrees clockwise, 0 = right.
+window.RobotSprite={
+ load:loadDriveImages,
+ draw(ctx,x,y,angle,moving,time,scale=1){
+  if(!(robotSprites.complete&&robotSprites.naturalWidth))return false;
+  const column=moving?1+Math.floor(time*8)%4:0,direction=((angle%360)+360)%360/90,sector=Math.floor(direction)%4,mix=direction-Math.floor(direction);
+  const cellWidth=robotSprites.naturalWidth/5,cellHeight=robotSprites.naturalHeight/4;
+  const drawRow=(row,alpha)=>{if(alpha<=0)return;ctx.save();ctx.globalAlpha*=alpha;ctx.drawImage(robotSprites,column*cellWidth,row*cellHeight,cellWidth,cellHeight,x-27*scale,y-31*scale,54*scale,62*scale);ctx.restore()};
+  drawRow(ROBOT_DIRECTION_ROWS[sector],1-mix);
+  drawRow(ROBOT_DIRECTION_ROWS[(sector+1)%4],mix);
+  return true;
+ }
+};
 function walkColumn(){return 1+Math.floor(s.walkTime*8)%4}
 function drawRobotFrame(angle,column,opacity){
  if(opacity<=0)return;
@@ -309,11 +322,12 @@ async function openMypage(setup = false, navigate = true) {
 // Pages live in history.state only, so the address bar always stays at the site root.
 function currentPage() {
   const page = history.state && history.state.page;
-  return ["mypage", "admin", "drive", "arm", "line"].includes(page) ? page : "home";
+  return ["mypage", "admin", "drive", "arm", "line", "maze"].includes(page) ? page : "home";
 }
 const landingPage = document.getElementById("landingPage");
 const armPage = document.getElementById("armPage");
 const linePage = document.getElementById("linePage");
+const mazePage = document.getElementById("mazePage");
 // Show exactly one page; "home" is the lab landing page, "drive" the driving simulator.
 function showPage(name) {
   landingPage.hidden = name !== "home";
@@ -322,12 +336,14 @@ function showPage(name) {
   adminPage.hidden = name !== "admin";
   armPage.hidden = name !== "arm";
   linePage.hidden = name !== "line";
+  mazePage.hidden = name !== "maze";
   if (name === "drive") { loadDriveImages(); requestAnimationFrame(resize); }
   if (name === "arm" && window.armLab) window.armLab.show();
   if (name === "line" && window.lineLab) window.lineLab.show();
+  if (name === "maze" && window.mazeLab) window.mazeLab.show();
 }
 function openLab(lab) {
-  if (!["drive", "arm", "line"].includes(lab)) return;
+  if (!["drive", "arm", "line", "maze"].includes(lab)) return;
   if (currentPage() !== lab) history.pushState({ page: lab }, "", location.pathname);
   showPage(lab);
   scrollTo(0, 0);
@@ -379,7 +395,7 @@ function renderMypageHistory(entries) {
     score.textContent = Number(entry.score).toLocaleString() + "점";
     const language = document.createElement("small");
     language.className = "lb-language";
-    language.textContent = ({ arm: "로봇팔 · ", line: "라인 트레이서 · " }[entry.lab] || "주행 · ") + (LANGUAGE_LABELS[entry.language] || entry.language || "—");
+    language.textContent = ({ arm: "로봇팔 · ", line: "라인 트레이서 · ", maze: "미로 탐색 · " }[entry.lab] || "주행 · ") + (LANGUAGE_LABELS[entry.language] || entry.language || "—");
     row.append(stamp, language, result, score);
     mypageHistory.appendChild(row);
   });

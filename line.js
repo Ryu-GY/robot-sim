@@ -370,20 +370,24 @@
     // robot
     const R = st.robot;
     const values = sensors();
+    // same walking robot as the driving lab; the sensor bar is drawn on top so the dots stay visible
+    const sprite = window.RobotSprite && window.RobotSprite.draw(ctx, R.x, R.y, R.h * 180 / Math.PI, st.running && (st.wheels[0] || st.wheels[1]), st.time, 0.85);
     ctx.save();
     ctx.translate(R.x, R.y);
     ctx.rotate(R.h);
-    ctx.fillStyle = p.line;
-    ctx.fillRect(-12, -24, 20, 7);
-    ctx.fillRect(-12, 17, 20, 7);
-    roundRect(-20, -17, 36, 34, 8);
-    ctx.fillStyle = p.accent;
-    ctx.fill();
-    ctx.strokeStyle = p.scene;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    ctx.fillStyle = p.scene;
-    ctx.fillRect(12, -3, 8, 6);
+    if (!sprite) {
+      ctx.fillStyle = p.line;
+      ctx.fillRect(-12, -24, 20, 7);
+      ctx.fillRect(-12, 17, 20, 7);
+      roundRect(-20, -17, 36, 34, 8);
+      ctx.fillStyle = p.accent;
+      ctx.fill();
+      ctx.strokeStyle = p.scene;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = p.scene;
+      ctx.fillRect(12, -3, 8, 6);
+    }
     ctx.strokeStyle = p.muted;
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -834,5 +838,5 @@
   reset(true);
   lines();
   requestAnimationFrame(frame);
-  window.lineLab = { show: () => { requestAnimationFrame(resize); refreshBoard(); }, state, sensors, advance: seconds => advance(seconds), setWheels: (l, r) => { st.wheels = [l, r]; } };
+  window.lineLab = { show: () => { if (window.RobotSprite) window.RobotSprite.load(); requestAnimationFrame(resize); refreshBoard(); }, state, sensors, advance: seconds => advance(seconds), setWheels: (l, r) => { st.wheels = [l, r]; } };
 })();

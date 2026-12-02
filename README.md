@@ -28,10 +28,11 @@ The Render free web service can spin down when idle. The free Postgres database 
 
 ## Pages
 
-- **Lab home** (default): a hero with a start button and one card per lab. The driving robot, the robot arm, and the line tracer are playable; the maze explorer card is a placeholder marked 준비 중.
+- **Lab home** (default): a hero with a start button and one card per lab. All four labs are playable: the driving robot, the robot arm, the line tracer, and the maze explorer.
 - **Driving robot**: the original simulator, opened from the start button or its card.
 - **Robot arm**: a 3-joint arm lab (`arm.js`), opened from its card.
 - **Line tracer**: a two-wheel robot with floor sensors (`line.js`), opened from its card.
+- **Maze explorer**: a robot that moves cell by cell through a random maze (`maze.js`), opened from its card.
 - **My page** and **admin**, from the header.
 
 Pages switch through `history.state`, so the address bar always stays at `/`; reloading returns to the lab home.
@@ -88,6 +89,28 @@ Line blocks: 한 바퀴 돌 때까지 반복, 만약 [센서]가 선 위면 (rea
 
 All three examples (a P controller in Python and ROS 2, a two-sensor bang-bang in blocks) finish a lap in about 12–16 s on random tracks. Line runs have their own leaderboard (`lab=line`), scored as a time trial: `max(0, round(10,000 - seconds × 120 - off_track × 1,000))`. AI tips use a line-specific prompt with the last sensor readings, lap progress, and distance from the line.
 
+## Maze explorer lab
+
+A random 16 × 9 maze of 50 px cells (lined up with the background grid), carved depth-first so there is exactly one path between any two cells. The robot starts in the top-left cell facing right and must reach the exit in the bottom-right cell; **새 미로** draws a new maze. It cannot see the maze: it has three distance sensors (left, front, right) that report px from the cell center to the first wall, so 25 means a wall right there and anything over 50 means that side is open. It moves one cell at a time (0.15 s) and turns 90° in place (0.1 s); moving into a wall counts one 벽 충돌 and leaves it where it was. Runs stop after 90 seconds.
+
+Python mode (`maze`):
+
+| Command | Behavior |
+| --- | --- |
+| `maze.forward(cells=1)` | Moves forward 1–20 cells, stopping at a wall; returns `False` if it bumped |
+| `maze.turn_left()` / `maze.turn_right()` | Turns 90° in place |
+| `maze.distances()` | `[left, front, right]` distances to the walls in px |
+| `maze.wall_left()` / `wall_front()` / `wall_right()` | Whether that side is blocked |
+| `maze.position()` | `(column, row, heading)`; heading 0 right, 90 down, 180 left, 270 up |
+| `maze.goal()` / `maze.at_goal()` | The exit cell / whether the robot is there |
+| `time.sleep(sec)` / `maze.wait(ms)` | Waits |
+
+ROS 2 mode subscribes to `LaserScan` on `/scan` (`msg.ranges` is `[right, front, left]` in px, angles -90° to 90°) and `Odometry` on `/odom` (cell centers in px, y axis up). Each new `Twist` on `/cmd_vel` is one action: a nonzero `angular.z` turns 90° (positive = left), then a positive `linear.x` moves one cell. `rclpy.spin` runs in 0.05 s steps and ends at the exit.
+
+Maze blocks: 출구에 도착할 때까지 반복, 만약 [왼쪽/앞/오른쪽]이 뚫려 있으면 / 아니면 / 끝, 앞으로 N칸, 왼쪽으로 돌기, 오른쪽으로 돌기, plus 반복, 기다리기, and 로그 출력.
+
+All three examples use the right-hand rule and get out of every maze, usually in about 30 s (under 55 s in the worst case seen). Maze runs have their own leaderboard (`lab=maze`), scored as a time trial: `max(0, round(10,000 - seconds × 100 - bumps × 500))`. AI tips use a maze-specific prompt with the cell, heading, last sensor readings, and cells visited.
+
 ## Robot control languages
 
 - Python is selected by default; the menu lists Python, ROS 2, then block coding.
@@ -132,7 +155,7 @@ Runs stop after 200,000 interpreter steps or 60 seconds, so an endless loop can'
 
 ## Robot character
 
-The simulator draws a small walking tin-can robot from a transparent sprite atlas. Its four rows show front, back, left, and right views. Each row starts with an upright idle pose followed by four walk-cycle frames. The canvas blends between idle and walking poses and between neighboring direction views while the robot moves or turns.
+The simulator draws a small walking tin-can robot from a transparent sprite atlas. Its four rows show front, back, left, and right views. Each row starts with an upright idle pose followed by four walk-cycle frames. The canvas blends between idle and walking poses and between neighboring direction views while the robot moves or turns. The line tracer and maze labs draw the same character through `window.RobotSprite` (defined in `app.js`); the line tracer adds its sensor bar on top.
 
 ### Character concept
 
@@ -161,7 +184,7 @@ After three failed runs in a row (an error, a run that ends away from the batter
 
 ## Leaderboard score
 
-Runs are stored with a `lab` column (`drive`, `arm`, or `line`); each lab has its own leaderboard and the driving robot's history shows only driving runs. Only successful runs can appear on a leaderboard. The driving robot's score is `max(0, round(10,000 - distance_px × 1.2 - scored_time_seconds × 10 - collisions × 1,500))`. While the robot is moving or turning, `scored_time` accumulates elapsed time multiplied by the current simulation speed. This normalizes the playback-speed control: the same route at 0.5× or 2× receives the same time component. Wait and other non-motion time remains unscaled.
+Runs are stored with a `lab` column (`drive`, `arm`, `line`, or `maze`); each lab has its own leaderboard and the driving robot's history shows only driving runs. Only successful runs can appear on a leaderboard. The driving robot's score is `max(0, round(10,000 - distance_px × 1.2 - scored_time_seconds × 10 - collisions × 1,500))`. While the robot is moving or turning, `scored_time` accumulates elapsed time multiplied by the current simulation speed. This normalizes the playback-speed control: the same route at 0.5× or 2× receives the same time component. Wait and other non-motion time remains unscaled.
 
 ## Theme color palettes
 
