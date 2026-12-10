@@ -36,7 +36,14 @@ The Render free web service can spin down when idle. The free Postgres database 
 - **Drawing robot**: a pen robot that leaves a line wherever it goes (`draw.js`), opened from its card.
 - **My page** and **admin**, from the header.
 
-Pages switch through `history.state`, so the address bar always stays at `/`; reloading returns to the lab home.
+Pages switch through `history.state`. Lab pages also get a hash (`/#drive`, `/#arm`, `/#line`, `/#maze`, `/#draw`), so a lab can be linked or bookmarked and reloading stays on it; the other pages keep the address at `/`.
+
+`editor-tools.js` holds the editor helpers every lab shares:
+
+- Code (per language), the chosen language, and the blocks are saved in `localStorage` (`roboscript-code-<lab>`) as you type and come back after a reload.
+- **예제 불러오기** asks first when it would replace your own code or blocks. The code example goes in as one edit, so Ctrl+Z brings your code back.
+- Each placed block has ↑ / ↓ buttons, so blocks can be reordered without drag and drop (touch screens).
+- On narrow or touch screens, a **▶ 실행** / **■ 정지** button sits under the editor in place of the Ctrl+Enter hint and scrolls up to the simulation when a run starts.
 
 ## Robot arm lab
 
@@ -195,7 +202,7 @@ The simulator draws a small walking tin-can robot from a transparent sprite atla
 
 ## AI coaching tips
 
-After three failed runs in a row (an error, a run that ends away from the battery, or the 60-second limit), the page asks the API for a short coaching tip and shows it above the code editor. A success resets the streak, and the same code is not analyzed twice.
+After a failed run (an error, a run that ends away from the battery, or the 60-second limit), a box under the code editor offers **AI 조언 받기**, which asks the API for a short coaching tip on request. After three failed runs in a row the page asks for a tip on its own. A success resets the streak, and the same code is not analyzed twice.
 
 - `POST /api/hint` (`hint.js`) sends the code or blocks, the run log, the stopping position, and the wall layout to the Gemini API through the official `@google/genai` SDK. The default model is `gemini-3.5-flash-lite`; set `GEMINI_MODEL` to change it. The prompt asks for the likely cause and a direction to fix it in Korean, without handing over a full solution.
 - Set `GEMINI_API_KEY` (from Google AI Studio) on the Render service to turn it on. Without it, `/api/auth/me` reports `aiHints: false` and the page shows nothing.

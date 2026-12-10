@@ -654,7 +654,7 @@ if (typeof document !== "undefined") (() => {
     const remove = Object.assign(document.createElement("button"), { type: "button", textContent: "×", title: "블록 제거" });
     remove.setAttribute("aria-label", "블록 제거");
     remove.onclick = () => { piece.remove(); refreshWorkspace(); };
-    piece.append(remove);
+    piece.append(EditorTools.moveButtons(piece, refreshWorkspace), remove);
     piece.addEventListener("dragstart", event => { dragged = piece; piece.classList.add("dragging"); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", "existing"); });
     piece.addEventListener("dragend", () => { piece.classList.remove("dragging"); dragged = null; clearMarkers(); });
     return piece;
@@ -725,12 +725,14 @@ if (typeof document !== "undefined") (() => {
 
   function loadExample() {
     if (st.language === "blocks") {
+      if (!EditorTools.confirmBlocks(workspace)) return;
       workspace.querySelectorAll(".block-piece").forEach(piece => piece.remove());
       BLOCK_EXAMPLE.forEach(([name, values]) => addPiece(name, values));
+      EditorTools.markExample(workspace);
     } else {
-      codeEditor.value = EXAMPLES[st.language];
+      if (!EditorTools.confirmCode(codeEditor.value, Object.values(EXAMPLES))) return;
+      EditorTools.replaceCode(codeEditor, EXAMPLES[st.language]);
       drafts[st.language] = codeEditor.value;
-      lines();
     }
     log("예제를 불러왔어요.");
   }
@@ -819,19 +821,30 @@ if (typeof document !== "undefined") (() => {
   let failStreak = 0;
   let lastHintKey = "";
   $("mazeHintClose").addEventListener("click", () => { hintBox.hidden = true; });
-  hintLogin.addEventListener("click", () => { if (typeof loginDialog !== "undefined") loginDialog.showModal(); });
+  let offered = null;
+  hintLogin.addEventListener("click", () => {
+    if (hintBox.dataset.state === "offer" && offered) { lastHintKey = signature(); requestHint(...offered); return; }
+    if (typeof loginDialog !== "undefined") loginDialog.showModal();
+  });
+  // After a failed run (before the automatic tip on the third), offer a tip on request.
+  function offerHint(kind, error) {
+    if (user() && typeof aiHintsEnabled !== "undefined" && !aiHintsEnabled) return;
+    offered = [kind === "done" ? "incomplete" : kind, error];
+    showHint("offer", "이번 실행은 목표에 닿지 못했어요. 막혔다면 AI에게 원인을 물어볼 수 있어요.");
+  }
   function showHint(kind, text, meta = "") {
     hintBox.hidden = false;
     hintBox.dataset.state = kind;
     hintBody.textContent = text;
     hintMeta.textContent = meta;
-    hintLogin.hidden = kind !== "login";
+    hintLogin.hidden = kind !== "login" && kind !== "offer";
+    hintLogin.textContent = kind === "offer" ? "AI 조언 받기" : "로그인";
   }
   const signature = () => st.language + "|" + (st.language === "blocks" ? JSON.stringify(blockCommands()) : codeEditor.value);
   async function requestHint(kind, error) {
-    if (!user()) { showHint("login", failStreak + "번 연속으로 미로를 빠져나오지 못했어요. 로그인하면 AI가 실패 원인과 고칠 방법을 알려 줘요."); lastHintKey = ""; return; }
+    if (!user()) { showHint("login", (failStreak > 1 ? failStreak + "번 연속으로 " : "") + "미로를 빠져나오지 못했어요. 로그인하면 AI가 실패 원인과 고칠 방법을 알려 줘요."); lastHintKey = ""; return; }
     if (typeof aiHintsEnabled !== "undefined" && !aiHintsEnabled) return;
-    showHint("loading", "AI가 마지막 실행을 살펴보고 있어요…", failStreak + "번 연속 실패");
+    showHint("loading", "AI가 마지막 실행을 살펴보고 있어요…", (failStreak > 1 ? failStreak + "번 연속 실패" : ""));
     const s = state();
     const payload = {
       lab: "maze",
@@ -848,7 +861,7 @@ if (typeof document !== "undefined") (() => {
       const response = await fetch(apiBase() + "/hint", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "AI 조언을 받지 못했어요.");
-      showHint("tip", data.tip, failStreak + "번 연속 실패 · AI가 코드와 실행 결과를 분석했어요");
+      showHint("tip", data.tip, (failStreak > 1 ? failStreak + "번 연속 실패 · " : "") + "AI가 코드와 실행 결과를 분석했어요");
     } catch (requestError) {
       lastHintKey = "";
       showHint("error", requestError.message || "AI 조언을 받지 못했어요.");
@@ -857,7 +870,7 @@ if (typeof document !== "undefined") (() => {
   function afterRun(kind, error) {
     if (kind === "done" && st.run.done) { failStreak = 0; lastHintKey = ""; hintBox.hidden = true; return; }
     failStreak += 1;
-    if (failStreak < 3) return;
+    if (failStreak < 3) { offerHint(kind, error); return; }
     const key = signature();
     if (key === lastHintKey) return;
     lastHintKey = key;
@@ -874,6 +887,8 @@ if (typeof document !== "undefined") (() => {
   langSelect.addEventListener("change", updateLanguage);
   renderPalette("move");
   refreshWorkspace();
+  EditorTools.persist({ lab: "maze", editor: codeEditor, select: langSelect, workspace, drafts, addBlock: name => addPiece(name), refreshBlocks: refreshWorkspace, applyLanguage: updateLanguage });
+  EditorTools.mobileRun($("mazeExample").parentElement, $("mazeRun"), $("mazeStop"));
 
   reset(true);
   lines();

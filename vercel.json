@@ -35,6 +35,10 @@
       "use": "@vercel/static"
     },
     {
+      "src": "editor-tools.js",
+      "use": "@vercel/static"
+    },
+    {
       "src": "assets/robot-walk-cycle.png",
       "use": "@vercel/static"
     },

@@ -594,7 +594,7 @@ if (typeof document !== "undefined") (() => {
     const remove = Object.assign(document.createElement("button"), { type: "button", textContent: "×", title: "블록 제거" });
     remove.setAttribute("aria-label", "블록 제거");
     remove.onclick = () => { piece.remove(); refreshWorkspace(); };
-    piece.append(remove);
+    piece.append(EditorTools.moveButtons(piece, refreshWorkspace), remove);
     piece.addEventListener("dragstart", event => { dragged = piece; piece.classList.add("dragging"); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", "existing"); });
     piece.addEventListener("dragend", () => { piece.classList.remove("dragging"); dragged = null; clearMarkers(); });
     return piece;
@@ -665,12 +665,14 @@ if (typeof document !== "undefined") (() => {
 
   function loadExample() {
     if (st.language === "blocks") {
+      if (!EditorTools.confirmBlocks(workspace)) return;
       workspace.querySelectorAll(".block-piece").forEach(piece => piece.remove());
       BLOCK_EXAMPLE.forEach(([name, values]) => addPiece(name, values));
+      EditorTools.markExample(workspace);
     } else {
-      codeEditor.value = EXAMPLES[st.language];
+      if (!EditorTools.confirmCode(codeEditor.value, Object.values(EXAMPLES))) return;
+      EditorTools.replaceCode(codeEditor, EXAMPLES[st.language]);
       drafts[st.language] = codeEditor.value;
-      lines();
     }
     log("예제를 불러왔어요.");
   }
@@ -678,6 +680,8 @@ if (typeof document !== "undefined") (() => {
   langSelect.addEventListener("change", updateLanguage);
   renderPalette("move");
   refreshWorkspace();
+  EditorTools.persist({ lab: "draw", editor: codeEditor, select: langSelect, workspace, drafts, addBlock: name => addPiece(name), refreshBlocks: refreshWorkspace, applyLanguage: updateLanguage });
+  EditorTools.mobileRun($("drawExample").parentElement, $("drawRun"), $("drawStop"));
 
   reset();
   lines();

@@ -127,7 +127,7 @@ function stop(){clearTimeout(s.watchdog);if(s.motion){s.walkBlendFrom={angle:s.a
 function getBlockCommands(){return Array.from($("blocksWorkspace").querySelectorAll(".block-piece")).map(block=>{const name=block.dataset.name;const input=block.querySelector("input");const direction=block.querySelector("[data-direction]");if(["else","end","untilGoal"].includes(name))return{name};if(name==="ifNear")return{name,value:Number(input.value),sensor:Number(block.querySelector("[data-sensor]").value)};if(name==="repeat")return{name,value:Number(input.value)};let value=name==="scan"?undefined:name==="log"?input.value:Number(input.value);if(direction)value*=Number(direction.value);if(name==="wait")value*=1000;return{name:name,value:value}})}
 function run(){if(s.running)return;const language=$("language").value;const source=$("code").value.trim();const blocks=language==="blocks"?getBlockCommands():undefined;if(language!=="blocks"&&!source){log("실행할 코드를 입력하거나 '예제 불러오기'를 눌러 주세요.","error");return}if(language==="blocks"&&!blocks.length){log("작업 공간에 블록을 놓거나 '예제 불러오기'를 눌러 주세요.","error");return}s.language=language;s.running=true;status("실행 중","running");buttons();log(LANGUAGE_INFO[language].label+" 코드 실행을 시작합니다.");try{s.worker=new Worker("./control-worker.js");s.worker.onmessage=onMessage;s.worker.onerror=e=>finish("error",e.message);s.worker.postMessage({type:"run",language:language,code:source,blocks:blocks});s.watchdog=setTimeout(()=>{if(s.running){stop();log("60초 제한으로 자동 중지했습니다.","error");afterRun("timeout")}},60000)}catch(e){finish("error",e.message)}}
 function reset(){if(s.running)stop();Object.assign(s,{x:START.x,y:START.y,a:0,trail:[{x:START.x,y:START.y}],scan:[],distance:0,time:0,scoredTime:0,walkTime:0,motionAge:0,motionStartPose:null,walkBlendFrom:null,walkBlendAge:0,hits:0,driveContact:false,reached:false,motion:null});status("대기 중");metrics();draw();log("시뮬레이터를 초기화했습니다.")}
-function tick(t){if(!s.last)s.last=t;const dt=Math.min((t-s.last)/1000,.05);s.last=t;if(s.walkBlendFrom&&!s.motion){s.walkBlendAge+=dt;if(s.walkBlendAge>=.14)s.walkBlendFrom=null}if(s.running){s.time+=dt;s.scoredTime+=dt*(s.motion?s.speed:1);if(s.motion){s.walkTime+=dt*s.speed;s.motionAge+=dt}const m=s.motion;if(m){if(m.kind==="move"){const d=Math.min(m.left,125*s.speed*dt),a=s.a*Math.PI/180,x=s.x+Math.cos(a)*d*m.dir,y=s.y+Math.sin(a)*d*m.dir;if(collide(x,y)){s.hits++;metrics();log("충돌 감지 · 이동 중단","error");finishMotion({error:"Collision detected."})}else{s.x=x;s.y=y;s.distance+=d;m.left-=d;const p=s.trail[s.trail.length-1];if(Math.hypot(p.x-x,p.y-y)>4)s.trail.push({x:x,y:y});if(m.left<=.01)finishMotion({ok:true})}}else if(m.kind==="drive"){const e=Math.min(m.left,s.speed*dt);m.left-=e;if(m.w)s.a=((s.a-m.w*e*180/Math.PI)%360+360)%360;if(m.v){const d=m.v*e,a=s.a*Math.PI/180,x=s.x+Math.cos(a)*d,y=s.y+Math.sin(a)*d;if(collide(x,y)){if(!s.driveContact){s.driveContact=true;s.hits++;metrics();log("충돌 감지 · 벽에 막혔어요","error")}}else{s.driveContact=false;s.x=x;s.y=y;s.distance+=Math.abs(d);const p=s.trail[s.trail.length-1];if(Math.hypot(p.x-x,p.y-y)>4)s.trail.push({x:x,y:y})}}if(m.left<=1e-4)finishMotion({ok:true})}else{const d=Math.min(m.left,110*s.speed*dt);s.a=(s.a+d*m.dir+360)%360;m.left-=d;if(m.left<=.01)finishMotion({ok:true})}}
+function tick(t){if(!s.last)s.last=t;const dt=Math.min((t-s.last)/1000,.05);s.last=t;if(s.walkBlendFrom&&!s.motion){s.walkBlendAge+=dt;if(s.walkBlendAge>=.14)s.walkBlendFrom=null}if(s.running){s.time+=dt;s.scoredTime+=dt*(s.motion?s.speed:1);if(s.motion){s.walkTime+=dt*s.speed;s.motionAge+=dt}const m=s.motion;if(m){if(m.kind==="move"){const d=Math.min(m.left,125*s.speed*dt),a=s.a*Math.PI/180,x=s.x+Math.cos(a)*d*m.dir,y=s.y+Math.sin(a)*d*m.dir;if(collide(x,y)){s.hits++;metrics();log("충돌 감지 · 이동 중단","error");finishMotion({error:"벽에 부딪혀서 멈췄어요. 거리 센서로 앞을 먼저 확인해 보세요."})}else{s.x=x;s.y=y;s.distance+=d;m.left-=d;const p=s.trail[s.trail.length-1];if(Math.hypot(p.x-x,p.y-y)>4)s.trail.push({x:x,y:y});if(m.left<=.01)finishMotion({ok:true})}}else if(m.kind==="drive"){const e=Math.min(m.left,s.speed*dt);m.left-=e;if(m.w)s.a=((s.a-m.w*e*180/Math.PI)%360+360)%360;if(m.v){const d=m.v*e,a=s.a*Math.PI/180,x=s.x+Math.cos(a)*d,y=s.y+Math.sin(a)*d;if(collide(x,y)){if(!s.driveContact){s.driveContact=true;s.hits++;metrics();log("충돌 감지 · 벽에 막혔어요","error")}}else{s.driveContact=false;s.x=x;s.y=y;s.distance+=Math.abs(d);const p=s.trail[s.trail.length-1];if(Math.hypot(p.x-x,p.y-y)>4)s.trail.push({x:x,y:y})}}if(m.left<=1e-4)finishMotion({ok:true})}else{const d=Math.min(m.left,110*s.speed*dt);s.a=(s.a+d*m.dir+360)%360;m.left-=d;if(m.left<=.01)finishMotion({ok:true})}}
  if(!s.reached&&Math.hypot(s.x-GOAL.x,s.y-GOAL.y)<GOAL.r+R){s.reached=true;log("목표 지점에 도착했습니다.","ok")}metrics()}draw();requestAnimationFrame(tick)}
 $("code").addEventListener("input",lines);$("code").addEventListener("scroll",()=>$("nums").scrollTop=$("code").scrollTop);$("code").addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();run()}if(e.key==="Tab"){e.preventDefault();const a=e.target.selectionStart,b=e.target.selectionEnd;e.target.setRangeText("  ",a,b,"end");lines()}});
 const codeDrafts={};
@@ -178,7 +178,7 @@ function createBlock(name,rawValue){
   block.append(input);
   if(meta.unit){const unit=document.createElement("span");unit.className="block-unit";unit.textContent=meta.unit;block.append(unit)}
  }
- const remove=document.createElement("button");remove.type="button";remove.textContent="×";remove.title="블록 제거";remove.setAttribute("aria-label","블록 제거");remove.onclick=()=>{block.remove();updateBlockHint()};block.append(remove);
+ const remove=document.createElement("button");remove.type="button";remove.textContent="×";remove.title="블록 제거";remove.setAttribute("aria-label","블록 제거");remove.onclick=()=>{block.remove();updateBlockHint()};block.append(EditorTools.moveButtons(block,updateBlockHint),remove);
  block.addEventListener("dragstart",event=>{draggedBlock=block;block.classList.add("dragging");event.dataTransfer.effectAllowed="move";event.dataTransfer.setData("text/plain","existing-block")});
  block.addEventListener("dragend",()=>{block.classList.remove("dragging");draggedBlock=null;clearDropMarkers()});
  return block;
@@ -193,13 +193,15 @@ renderPalette("move");
 blocksWorkspace.addEventListener("dragover",event=>{event.preventDefault();clearDropMarkers();dropTarget(event);const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint&&!blocksWorkspace.querySelector(".block-piece"))hint.classList.add("drag-over")});
 blocksWorkspace.addEventListener("dragleave",event=>{if(!blocksWorkspace.contains(event.relatedTarget)){clearDropMarkers();const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint)hint.classList.remove("drag-over")}});
 blocksWorkspace.addEventListener("drop",event=>{event.preventDefault();const location=dropTarget(event);const name=event.dataTransfer.getData("text/plain");if(draggedBlock){if(location.target){if(location.before)blocksWorkspace.insertBefore(draggedBlock,location.target);else blocksWorkspace.insertBefore(draggedBlock,location.target.nextElementSibling)}else blocksWorkspace.insertBefore(draggedBlock,location.before||null)}else if(name.startsWith("new:")){addBlock(name.slice(4),undefined,location.before)}clearDropMarkers();const hint=blocksWorkspace.querySelector(".block-drop-hint");if(hint)hint.classList.remove("drag-over");updateBlockHint()});
-function loadExample(){const language=languageSelect.value;if(language==="blocks"){blocksWorkspace.querySelectorAll(".block-piece").forEach(block=>block.remove());blocksInitialized=true;[[ "forward",130 ],[ "turn",-90 ],[ "forward",335 ],[ "turn",90 ],[ "forward",580 ]].forEach(([name,value])=>addBlock(name,value));return}codeEditor.value=EXAMPLES[language]||EXAMPLES.python;codeDrafts[language]=codeEditor.value;lines()}
+function loadExample(){const language=languageSelect.value;if(language==="blocks"){if(!EditorTools.confirmBlocks(blocksWorkspace))return false;blocksWorkspace.querySelectorAll(".block-piece").forEach(block=>block.remove());blocksInitialized=true;[[ "forward",130 ],[ "turn",-90 ],[ "forward",335 ],[ "turn",90 ],[ "forward",580 ]].forEach(([name,value])=>addBlock(name,value));EditorTools.markExample(blocksWorkspace);return}if(!EditorTools.confirmCode(codeEditor.value,Object.values(EXAMPLES)))return false;EditorTools.replaceCode(codeEditor,EXAMPLES[language]||EXAMPLES.python);codeDrafts[language]=codeEditor.value}
 function updateEditorLanguage(){if(s.language&&s.language!=="blocks")codeDrafts[s.language]=codeEditor.value;const next=languageSelect.value;s.language=next;const info=LANGUAGE_INFO[next];$("filename").textContent=info.file;$("editorStatus").textContent="READY";document.querySelector(".editor .sub").textContent="로봇 동작을 코드로 작성하세요";const isBlocks=next==="blocks";blocksPanel.hidden=!isBlocks;editRow.hidden=isBlocks;if(!isBlocks){codeEditor.value=codeDrafts[next]||"";lines()}(API_ROWS[next]||API_ROWS.python).forEach(([code,desc],index)=>{const row=document.querySelectorAll(".apirow")[index];if(!row)return;row.querySelector("code").textContent=code;row.querySelector("span").textContent=desc;row.title=code+" — "+desc});}
 languageSelect.addEventListener("change",updateEditorLanguage);
 $("clearBlocks").addEventListener("click",()=>{blocksWorkspace.querySelectorAll(".block-piece").forEach(block=>block.remove());updateBlockHint()});
 
-$("run").onclick=run;$("stop").onclick=stop;$("reset").onclick=reset;$("example").onclick=()=>{loadExample();log("예제 코드를 불러왔습니다.")};$("clear").onclick=()=>{$("output").innerHTML='<div class="log muted"><time>--:--</time><span>로그를 지웠습니다.</span></div>'};
+$("run").onclick=run;$("stop").onclick=stop;$("reset").onclick=reset;$("example").onclick=()=>{if(loadExample()!==false)log("예제 코드를 불러왔습니다.")};$("clear").onclick=()=>{$("output").innerHTML='<div class="log muted"><time>--:--</time><span>로그를 지웠습니다.</span></div>'};
 updateEditorLanguage();
+EditorTools.persist({lab:"drive",editor:codeEditor,select:languageSelect,workspace:blocksWorkspace,drafts:codeDrafts,addBlock:name=>addBlock(name),refreshBlocks:updateBlockHint,applyLanguage:updateEditorLanguage});
+EditorTools.mobileRun($("example").parentElement,$("run"),$("stop"));
 $("speed").oninput=e=>{s.speed=Number(e.target.value);$("speedLabel").textContent=s.speed.toFixed(1)+"x"};
 window.addEventListener("resize",resize);
 const themeToggle=$("themeToggle");
@@ -235,10 +237,12 @@ const loginDialog = document.getElementById("loginDialog");
 const loginHint = document.getElementById("loginHint");
 const providerButtons = Array.from(loginDialog.querySelectorAll("[data-provider]"));
 
-function updateProviderOptions(enabledProviders) {
+function updateProviderOptions(enabledProviders, offline = false) {
   const enabled = new Set(enabledProviders || []);
   providerButtons.forEach(button => { button.disabled = !enabled.has(button.dataset.provider); });
-  loginHint.textContent = enabled.size
+  loginHint.textContent = offline
+    ? "로그인 서버에 연결하지 못했어요. 서버가 깨어나는 데 1분쯤 걸릴 수 있으니 잠시 뒤 새로고침해 주세요."
+    : enabled.size
     ? "로그인을 선택하면 해당 계정으로 인증합니다."
     : "Render 환경변수에 각 OAuth Client ID·Secret과 SESSION_SECRET을 설정해야 활성화됩니다.";
 }
@@ -273,7 +277,7 @@ async function initializeAuth() {
   } catch (_) {
     currentUser = null;
     document.getElementById("adminLink").hidden = true;
-    updateProviderOptions([]);
+    updateProviderOptions([], true);
     loginButton.textContent = "로그인";
   }
   await refreshLeaderboard();
@@ -292,7 +296,7 @@ async function initializeAuth() {
   } else if (currentPage() !== "home") {
     routeFromLocation();
   }
-  if (params.has("auth") || params.has("login")) history.replaceState(history.state, "", location.pathname);
+  if (params.has("auth") || params.has("login")) history.replaceState(history.state, "", location.pathname + (LAB_PAGES.includes(currentPage()) ? "#" + currentPage() : ""));
 }
 
 loginButton.addEventListener("click", async function () {
@@ -319,9 +323,10 @@ async function openMypage(setup = false, navigate = true) {
   await Promise.all([loadProfile(), loadMypageHistory()]);
 }
 
-// Pages live in history.state only, so the address bar always stays at the site root.
+// Pages live in history.state; lab pages also get a hash (/#maze) so they can be linked and bookmarked.
+const LAB_PAGES = ["drive", "arm", "line", "maze", "draw"];
 function currentPage() {
-  const page = history.state && history.state.page;
+  const page = (history.state && history.state.page) || location.hash.slice(1);
   return ["mypage", "admin", "drive", "arm", "line", "maze", "draw"].includes(page) ? page : "home";
 }
 const landingPage = document.getElementById("landingPage");
@@ -339,6 +344,8 @@ function showPage(name) {
   linePage.hidden = name !== "line";
   mazePage.hidden = name !== "maze";
   drawPage.hidden = name !== "draw";
+  const titles = { drive: "주행 로봇", arm: "로봇팔", line: "라인 트레이서", maze: "미로 탐색", draw: "그림 그리기 로봇", mypage: "마이페이지", admin: "관리자" };
+  document.title = (titles[name] ? titles[name] + " · " : "") + "RoboScript — 로봇 제어 시뮬레이터";
   if (name === "drive") { loadDriveImages(); requestAnimationFrame(resize); }
   if (name === "arm" && window.armLab) window.armLab.show();
   if (name === "line" && window.lineLab) window.lineLab.show();
@@ -346,16 +353,19 @@ function showPage(name) {
   if (name === "draw" && window.drawLab) window.drawLab.show();
 }
 function openLab(lab) {
-  if (!["drive", "arm", "line", "maze", "draw"].includes(lab)) return;
-  if (currentPage() !== lab) history.pushState({ page: lab }, "", location.pathname);
+  if (!LAB_PAGES.includes(lab)) return;
+  if (currentPage() !== lab) history.pushState({ page: lab }, "", location.pathname + "#" + lab);
   showPage(lab);
   scrollTo(0, 0);
 }
 document.querySelector("[data-scroll-labs]").addEventListener("click", () => document.getElementById("labs").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
 document.querySelectorAll("[data-open-lab]").forEach(button => button.addEventListener("click", () => openLab(button.dataset.openLab)));
-// Old bookmarks such as /#mypage still open the page once, then the hash is dropped.
-if (location.hash === "#mypage" || location.hash === "#admin") history.replaceState({ page: location.hash.slice(1) }, "", location.pathname + location.search);
+// /#maze opens that lab. Old bookmarks such as /#mypage still open the page once, then the hash is dropped.
+if (LAB_PAGES.includes(location.hash.slice(1))) history.replaceState({ page: location.hash.slice(1) }, "", location.pathname + location.search + location.hash);
+else if (location.hash === "#mypage" || location.hash === "#admin") history.replaceState({ page: location.hash.slice(1) }, "", location.pathname + location.search);
 else if (location.hash) history.replaceState(history.state, "", location.pathname + location.search);
+// Lab pages need no login, so show them as soon as every lab script has loaded instead of waiting for the API.
+document.addEventListener("DOMContentLoaded", () => { if (LAB_PAGES.includes(currentPage())) showPage(currentPage()); });
 
 function routeFromLocation() {
   const page = currentPage();
@@ -608,7 +618,7 @@ async function refreshLeaderboard() {
     await refreshHistory();
   } catch (_) {
     lbStatus.textContent = "API OFFLINE";
-    emptyList(lbList, "백엔드 배포 후 기록이 표시됩니다.");
+    emptyList(lbList, "기록 서버가 깨어나는 중일 수 있어요. 잠시 뒤 새로고침을 눌러 주세요.");
     emptyList(historyList, "기록 서버에 연결할 수 없습니다.");
   }
 }
@@ -698,14 +708,25 @@ const aiHintBody = document.getElementById("aiHintBody");
 const aiHintMeta = document.getElementById("aiHintMeta");
 const aiHintLogin = document.getElementById("aiHintLogin");
 document.getElementById("aiHintClose").addEventListener("click", () => { aiHint.hidden = true; });
-aiHintLogin.addEventListener("click", () => loginDialog.showModal());
+let offeredHint = null;
+aiHintLogin.addEventListener("click", () => {
+  if (aiHint.dataset.state === "offer" && offeredHint) { lastHintKey = runSignature(); requestAiHint(...offeredHint); return; }
+  loginDialog.showModal();
+});
+// After a failed run (before the automatic tip on the third), offer a tip on request.
+function offerAiHint(kind, error) {
+  if (currentUser && !aiHintsEnabled) return;
+  offeredHint = [kind === "done" ? "incomplete" : kind, error];
+  showAiHint("offer", "이번 실행은 목표에 닿지 못했어요. 막혔다면 AI에게 원인을 물어볼 수 있어요.");
+}
 
 function showAiHint(state, text, meta = "") {
   aiHint.hidden = false;
   aiHint.dataset.state = state;
   aiHintBody.textContent = text;
   aiHintMeta.textContent = meta;
-  aiHintLogin.hidden = state !== "login";
+  aiHintLogin.hidden = state !== "login" && state !== "offer";
+  aiHintLogin.textContent = state === "offer" ? "AI 조언 받기" : "로그인";
 }
 
 function runSignature() {
@@ -720,7 +741,7 @@ function afterRun(kind, error) {
     return;
   }
   failStreak += 1;
-  if (failStreak < 3) return;
+  if (failStreak < 3) { offerAiHint(kind, error); return; }
   const key = runSignature();
   if (key === lastHintKey) return;
   lastHintKey = key;
@@ -729,12 +750,12 @@ function afterRun(kind, error) {
 
 async function requestAiHint(kind, error) {
   if (!currentUser) {
-    showAiHint("login", failStreak + "번 연속으로 목표에 닿지 못했어요. 로그인하면 AI가 실패 원인과 고칠 방법을 알려 줘요.");
+    showAiHint("login", (failStreak > 1 ? failStreak + "번 연속으로 " : "") + "목표에 닿지 못했어요. 로그인하면 AI가 실패 원인과 고칠 방법을 알려 줘요.");
     lastHintKey = "";
     return;
   }
   if (!aiHintsEnabled) return;
-  showAiHint("loading", "AI가 마지막 실행을 살펴보고 있어요…", failStreak + "번 연속 실패");
+  showAiHint("loading", "AI가 마지막 실행을 살펴보고 있어요…", failStreak > 1 ? failStreak + "번 연속 실패" : "");
   const language = s.language;
   const logs = Array.from(document.querySelectorAll("#output .log span"), span => span.textContent).slice(-30);
   const payload = {
@@ -759,7 +780,7 @@ async function requestAiHint(kind, error) {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || "AI 조언을 받지 못했어요.");
-    showAiHint("tip", data.tip, failStreak + "번 연속 실패 · AI가 코드와 실행 결과를 분석했어요");
+    showAiHint("tip", data.tip, (failStreak > 1 ? failStreak + "번 연속 실패 · " : "") + "AI가 코드와 실행 결과를 분석했어요");
   } catch (requestError) {
     lastHintKey = "";
     showAiHint("error", requestError.message || "AI 조언을 받지 못했어요.");

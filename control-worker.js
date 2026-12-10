@@ -53,6 +53,8 @@ function tokenize(source) {
   const lines = source.replace(/\t/g, "    ").split(/\r?\n/);
   const indents = [0];
   let depth = 0;
+  const open = [];
+  const CLOSE = { "(": ")", "[": "]", "{": "}" };
   const push = (type, value, line) => tokens.push({ type, value, line });
   const endStatement = line => {
     const last = tokens[tokens.length - 1];
@@ -92,12 +94,21 @@ function tokenize(source) {
       const op = rest.match(/^(?:\*\*=|\/\/=|\*\*|\/\/|==|!=|<=|>=|\+=|-=|\*=|\/=|%=|->|[-+*\/%<>=()[\]{},:.;])/);
       if (!op) throw Error(line + "행: 알 수 없는 문자 '" + ch + "'가 있어요.");
       if (op[0] === ";" && depth === 0) { endStatement(line); i++; continue; }
-      if ("([{".includes(op[0])) depth++;
-      if (")]}".includes(op[0])) depth = Math.max(0, depth - 1);
+      if ("([{".includes(op[0])) { open.push({ ch: op[0], line }); depth = open.length; }
+      if (")]}".includes(op[0])) {
+        const top = open.pop();
+        if (!top) throw Error(line + "행: 여는 괄호 없이 닫는 괄호 '" + op[0] + "'가 나왔어요.");
+        if (CLOSE[top.ch] !== op[0]) throw Error(line + "행: " + top.line + "행에서 연 '" + top.ch + "'를 '" + op[0] + "'로 닫았어요. '" + CLOSE[top.ch] + "'로 닫아 주세요.");
+        depth = open.length;
+      }
       push("OP", op[0], line);
       i += op[0].length;
     }
     if (depth === 0) endStatement(line);
+  }
+  if (open.length) {
+    const top = open[open.length - 1];
+    throw Error(top.line + "행: '" + top.ch + "' 괄호가 닫히지 않았어요. 짝이 되는 '" + CLOSE[top.ch] + "'를 붙여 주세요.");
   }
   const lastLine = lines.length;
   endStatement(lastLine);
@@ -615,6 +626,30 @@ function formatValue(value, nested) {
   }
   if (typeof value === "function" || (value && value.def)) return "<function>";
   return "<object>";
+}
+
+// The candidate closest to a misspelled name (at most 2 edits, or a clear prefix), or "".
+function closestName(name, candidates) {
+  const distance = (a, b) => {
+    const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      let prev = row[0];
+      row[0] = i;
+      for (let j = 1; j <= b.length; j++) {
+        const keep = row[j];
+        row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+        prev = keep;
+      }
+    }
+    return row[b.length];
+  };
+  let best = "", bestScore = Infinity;
+  for (const candidate of candidates) {
+    if (candidate.startsWith("_")) continue;
+    const score = distance(name.toLowerCase(), candidate.toLowerCase());
+    if (score < bestScore) { best = candidate; bestScore = score; }
+  }
+  return name.length >= 3 && bestScore <= Math.min(2, Math.floor(name.length / 2)) ? best : "";
 }
 
 function truthy(value) {
@@ -1428,7 +1463,10 @@ async function runProgram(source, robot, language, lab) {
     if (!armLab && name === "arm") throw typedError("NameError", line, "arm은 로봇팔 실험에서 쓰는 명령이에요. 주행 로봇은 robot.forward()처럼 써 주세요.");
     if (ros && name === "robot") throw typedError("NameError", line, "ROS 2 모드에서는 robot 대신 /cmd_vel 토픽에 Twist를 보내서 움직여요. '예제 불러오기'로 구조를 확인해 보세요.");
     if (!ros && ["rclpy", "Node", "Twist", "LaserScan", "Odometry"].includes(name)) throw typedError("NameError", line, "'" + name + "'은(는) ROS 2 모드에서 쓸 수 있어요. Python 모드에서는 " + (drawLab ? "pen.forward()" : mazeLab ? "maze.forward()" : lineLab ? "line.drive()" : armLab ? "arm.move_to()" : "robot.forward()") + " 같은 명령을 써 주세요.");
-    throw typedError("NameError", line, "'" + name + "'이(가) 정의되지 않았어요.");
+    const known = [];
+    for (let current = scope; current; current = current.parent) known.push(...current.vars.keys());
+    const guess = closestName(name, known.concat(Array.from(builtins.keys())));
+    throw typedError("NameError", line, "'" + name + "'이(가) 정의되지 않았어요." + (guess ? " 혹시 '" + guess + "'를 쓰려고 했나요?" : ""));
   };
   const setVar = (scope, name, value) => {
     if (scope.globalNames && scope.globalNames.has(name)) globals.vars.set(name, value);
@@ -1648,7 +1686,9 @@ async function runProgram(source, robot, language, lab) {
     const method = methodOf(target, name, line);
     if (method) return method;
     if (isPlainObject(target) && Object.prototype.hasOwnProperty.call(target, name)) return target[name];
-    throw typedError("AttributeError", line, formatValue(target, true) + "에는 '" + name + "'이(가) 없어요.");
+    const apiName = new Map([[robotApi, "robot"], [armApi, "arm"], [lineApi, "line"], [mazeApi, "maze"], [drawApi, "pen"]]).get(target);
+    const guess = isPlainObject(target) ? closestName(name, Object.keys(target)) : "";
+    throw typedError("AttributeError", line, (apiName || "이 객체") + "에는 '" + name + "'이(가) 없어요." + (guess ? " 혹시 '" + guess + "'를 쓰려고 했나요?" : ""));
   }
 
   async function call(fn, args, kwargs, line) {
