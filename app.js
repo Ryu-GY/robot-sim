@@ -202,6 +202,7 @@ $("run").onclick=run;$("stop").onclick=stop;$("reset").onclick=reset;$("example"
 updateEditorLanguage();
 EditorTools.persist({lab:"drive",editor:codeEditor,select:languageSelect,workspace:blocksWorkspace,drafts:codeDrafts,addBlock:name=>addBlock(name),refreshBlocks:updateBlockHint,applyLanguage:updateEditorLanguage});
 EditorTools.mobileRun($("example").parentElement,$("run"),$("stop"));
+EditorTools.lockWhileRunning($("stop"),[languageSelect,$("example")]);
 const driveErrors=EditorTools.errorBox({editor:codeEditor,nums:$("nums"),workspace:blocksWorkspace,foot:$("example").parentElement,select:languageSelect,status:$("editorStatus"),hint:document.getElementById("aiHint")});
 $("speed").oninput=e=>{s.speed=Number(e.target.value);$("speedLabel").textContent=s.speed.toFixed(1)+"x"};
 window.addEventListener("resize",resize);

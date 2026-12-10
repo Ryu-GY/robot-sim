@@ -693,7 +693,7 @@
 
   $("armRun").addEventListener("click", run);
   $("armStop").addEventListener("click", () => stop(true));
-  $("armReset").addEventListener("click", () => { reset(true); st.latestRun = null; submitButton.disabled = true; log("상자와 목표 위치를 새로 배치했어요."); });
+  $("armReset").addEventListener("click", () => { const wasRunning = st.running; reset(true); st.latestRun = null; submitButton.disabled = true; log((wasRunning ? "실행을 멈추고 " : "") + "상자와 목표 위치를 새로 배치했어요."); });
   $("armExample").addEventListener("click", loadExample);
   $("armClear").addEventListener("click", () => { $("armOutput").innerHTML = '<div class="log muted"><time>--:--</time><span>로그를 지웠어요.</span></div>'; });
   codeEditor.addEventListener("input", lines);
@@ -1021,6 +1021,7 @@
   refreshWorkspace();
   EditorTools.persist({ lab: "arm", editor: codeEditor, select: langSelect, workspace, drafts, addBlock: name => addPiece(name), refreshBlocks: refreshWorkspace, applyLanguage: updateLanguage });
   EditorTools.mobileRun($("armExample").parentElement, $("armRun"), $("armStop"));
+  EditorTools.lockWhileRunning($("armStop"), [langSelect, $("armExample")]);
   const errors = EditorTools.errorBox({ editor: codeEditor, nums: $("armNums"), workspace, foot: $("armExample").parentElement, select: langSelect, status: $("armEditorStatus"), hint: $("armHint") });
 
   randomize();

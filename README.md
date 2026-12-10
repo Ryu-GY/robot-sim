@@ -45,6 +45,8 @@ Pages switch through `history.state`. Signing in from a lab returns to that lab 
 - Each placed block has ↑ / ↓ buttons, so blocks can be reordered without drag and drop (touch screens).
 - A run's error is shown right under the editor, with the failing line number (or the failing block) marked in red. Typing clears it; a language change or an example also puts the editor badge back to READY and closes the AI tip box.
 - When the code panel is narrower than 620 px (most laptop screens and phones), the block editor stacks the palette above the workspace.
+- While a run is going, the language picker and **예제 불러오기** are locked, so the editor always shows the program that is running.
+- In ROS 2 mode, a publisher on a topic the simulator does not listen to gets a note (with the closest real topic name), and a node that is never spun gets a reminder to call `rclpy.spin(node)`.
 - On narrow or touch screens, a **▶ 실행** / **■ 정지** button sits under the editor in place of the Ctrl+Enter hint and scrolls up to the simulation when a run starts.
 
 ## Robot arm lab
@@ -123,7 +125,7 @@ All three examples use the right-hand rule and get out of every maze, usually in
 
 ## Drawing robot lab
 
-A free-drawing lab in the style of turtle graphics: the robot carries a pen and leaves a line wherever it moves while the pen is down. There is no mission, time trial, or leaderboard. The paper is the 900 × 540 canvas with a 50 px grid; the robot starts at (450, 270) facing right. `pen.color()` also takes common Korean color names such as "빨강" or "하늘색". **새 종이** clears the paper, **이전 그림 위에 이어 그리기** keeps the old lines for the next run, and **그림 저장** downloads the lines on the paper (without the grid and robot) as a 1800 × 1080 PNG. Runs stop after 120 seconds; whatever was drawn stays.
+A free-drawing lab in the style of turtle graphics: the robot carries a pen and leaves a line wherever it moves while the pen is down. There is no mission, time trial, or leaderboard. The paper is the 900 × 540 canvas with a 50 px grid; the robot starts at (450, 270) facing right. `pen.color()` also takes common Korean color names such as "빨강" or "하늘색". **새 종이** clears the paper, **이전 그림 위에 이어 그리기** keeps the old lines for the next run, **이전 그림** brings back the last picture that a run or 새 종이 wiped (pressing it again swaps back), and **그림 저장** (refused while the paper is empty) downloads the lines on the paper (without the grid and robot) as a 1800 × 1080 PNG. Runs stop after 120 seconds; whatever was drawn stays.
 
 Python mode (`pen`):
 

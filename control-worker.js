@@ -1015,12 +1015,18 @@ async function runProgram(source, robot, language, lab) {
   const NodeClass = new PyClass("Node", null, new Map(Object.entries({
     __init__: async (args, line) => {
       if (args[0] instanceof PyInstance) args[0].attrs.set("_node_name", args.length > 1 ? formatValue(args[1]) : "node");
+      rosState.nodeMade = true;
       return null;
     },
     get_name: async args => args[0].attrs.get("_node_name") || "node",
     get_logger: async () => logger,
     create_publisher: async (args, line) => {
       const topic = topicName(args[2], line);
+      const listened = armLab ? Object.keys(ARM_PUBLISHERS) : [drawLab ? "/turtle1/cmd_vel" : "/cmd_vel"];
+      if (!listened.includes(topic)) {
+        const guess = closestName(topic, listened);
+        say([line + "행 참고: '" + topic + "' 토픽은 이 시뮬레이터에서 듣는 곳이 없어요." + (guess ? " 혹시 '" + guess + "'을(를) 쓰려고 했나요?" : " 로봇은 " + listened.join(", ") + " 토픽을 들어요.")]);
+      }
       if (!armLab && topic === "/cmd_vel" && args[1] !== Twist) throw typedError("TypeError", line, "/cmd_vel 퍼블리셔는 Twist 타입으로 만들어야 해요.");
       if (armLab && ARM_PUBLISHERS[topic] && args[1] !== ARM_PUBLISHERS[topic]) throw typedError("TypeError", line, topic + " 퍼블리셔는 " + ARM_PUBLISHERS[topic].name + " 타입으로 만들어야 해요.");
       return makeMsg("Publisher", { topic, publish: async (publishArgs, at) => { if (armLab) await armPublish(topic, publishArgs[0], at); else publish(topic, publishArgs[0], at); return null; } });
@@ -1203,11 +1209,13 @@ async function runProgram(source, robot, language, lab) {
     ok: async () => !rosState.shutdown,
     shutdown: async () => { rosState.shutdown = true; return null; },
     spin_once: async (args, line, kwargs) => {
+      rosState.spun = true;
       const timeout = kwargs.timeout_sec !== undefined ? number(kwargs.timeout_sec, line, "timeout_sec") : SPIN_DT;
       await rosStep(Math.max(0.02, Math.min(0.5, timeout)), line);
       return null;
     },
     spin: async (args, line) => {
+      rosState.spun = true;
       if (!(args[0] instanceof PyInstance)) throw typedError("TypeError", line, "rclpy.spin()에는 노드를 넣어야 해요.");
       let warned = false;
       while (!rosState.shutdown) {
@@ -2002,7 +2010,10 @@ async function runProgram(source, robot, language, lab) {
     }
   }
 
-  try { await execBlock(program, globals); }
+  try {
+    await execBlock(program, globals);
+    if (ros && rosState.nodeMade && !rosState.spun && !rosState.published) say(["노드를 만들었지만 rclpy.spin(노드)를 부르지 않아서 콜백과 타이머가 한 번도 돌지 않았어요. 코드 끝에 rclpy.spin(노드)를 넣어 보세요."]);
+  }
   catch (signal) {
     if (signal instanceof BreakSignal || signal instanceof ContinueSignal) throw Error("break/continue는 반복문 안에서만 쓸 수 있어요.");
     if (signal instanceof ReturnSignal) return;

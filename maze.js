@@ -553,7 +553,7 @@ if (typeof document !== "undefined") (() => {
 
   $("mazeRun").addEventListener("click", run);
   $("mazeStop").addEventListener("click", () => stop(true));
-  $("mazeReset").addEventListener("click", () => { reset(true); st.latestRun = null; submitButton.disabled = true; log("새 미로를 만들었어요."); });
+  $("mazeReset").addEventListener("click", () => { const wasRunning = st.running; reset(true); st.latestRun = null; submitButton.disabled = true; log((wasRunning ? "실행을 멈추고 " : "") + "새 미로를 만들었어요."); });
   $("mazeExample").addEventListener("click", loadExample);
   $("mazeClear").addEventListener("click", () => { $("mazeOutput").innerHTML = '<div class="log muted"><time>--:--</time><span>로그를 지웠어요.</span></div>'; });
   codeEditor.addEventListener("input", lines);
@@ -892,6 +892,7 @@ if (typeof document !== "undefined") (() => {
   refreshWorkspace();
   EditorTools.persist({ lab: "maze", editor: codeEditor, select: langSelect, workspace, drafts, addBlock: name => addPiece(name), refreshBlocks: refreshWorkspace, applyLanguage: updateLanguage });
   EditorTools.mobileRun($("mazeExample").parentElement, $("mazeRun"), $("mazeStop"));
+  EditorTools.lockWhileRunning($("mazeStop"), [langSelect, $("mazeExample")]);
   const errors = EditorTools.errorBox({ editor: codeEditor, nums: $("mazeNums"), workspace, foot: $("mazeExample").parentElement, select: langSelect, status: $("mazeEditorStatus"), hint: $("mazeHint") });
 
   reset(true);

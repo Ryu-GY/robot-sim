@@ -173,5 +173,20 @@
     return { show, clear, reset };
   }
 
-  window.EditorTools = { persist, replaceCode, confirmCode, confirmBlocks, markExample, moveButtons, mobileRun, serializeBlocks, errorBox };
+  // Disables the language picker and the example button while a run is going (the stop button is enabled),
+  // so the editor always shows the program that is actually running.
+  function lockWhileRunning(stopButton, controls) {
+    const sync = () => {
+      const running = !stopButton.disabled;
+      controls.forEach(control => {
+        control.disabled = running;
+        if (running) control.title = "실행 중에는 바꿀 수 없어요. 먼저 정지해 주세요.";
+        else control.removeAttribute("title");
+      });
+    };
+    new MutationObserver(sync).observe(stopButton, { attributes: true, attributeFilter: ["disabled"] });
+    sync();
+  }
+
+  window.EditorTools = { lockWhileRunning, persist, replaceCode, confirmCode, confirmBlocks, markExample, moveButtons, mobileRun, serializeBlocks, errorBox };
 })();

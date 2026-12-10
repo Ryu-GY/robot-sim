@@ -206,11 +206,42 @@ if (typeof document !== "undefined") (() => {
   function buttons() {
     $("drawRun").disabled = st.running;
     $("drawStop").disabled = !st.running;
+    $("drawUndo").disabled = st.running || !wiped;
   }
 
+  // The last picture that was wiped, so "이전 그림" can bring it back (swapping it with the current one).
+  let wiped = null;
+  function snapshot() {
+    const copy = document.createElement("canvas");
+    copy.width = paper.width;
+    copy.height = paper.height;
+    copy.getContext("2d").drawImage(paper, 0, 0);
+    return { canvas: copy, inked: st.inked };
+  }
+  function putPaper(snap) {
+    pctx.save();
+    pctx.setTransform(1, 0, 0, 1, 0, 0);
+    pctx.clearRect(0, 0, paper.width, paper.height);
+    pctx.drawImage(snap.canvas, 0, 0);
+    pctx.restore();
+    st.inked = snap.inked;
+  }
   function clearPaper() {
+    const hadInk = st.inked > 0;
+    if (hadInk) { wiped = snapshot(); $("drawUndo").disabled = st.running; }
     pctx.clearRect(0, 0, W, H);
     st.inked = 0;
+    return hadInk;
+  }
+  function restorePicture() {
+    if (st.running || !wiped) return;
+    const current = st.inked > 0 ? snapshot() : null;
+    putPaper(wiped);
+    wiped = current;
+    $("drawUndo").disabled = !wiped;
+    metrics();
+    draw();
+    log(current ? "지운 그림을 되살렸어요. 한 번 더 누르면 방금 그림으로 돌아가요." : "지운 그림을 되살렸어요.");
   }
   function resetRobot() {
     st.pose = { ...HOME };
@@ -434,7 +465,7 @@ if (typeof document !== "undefined") (() => {
       log(language === "blocks" ? "작업 공간에 블록을 놓거나 '예제 불러오기'를 눌러 주세요." : "실행할 코드를 입력하거나 '예제 불러오기'를 눌러 주세요.", "error");
       return;
     }
-    if (!$("drawKeep").checked) clearPaper();
+    const wipedOld = !$("drawKeep").checked && clearPaper();
     resetRobot();
     st.language = language;
     st.running = true;
@@ -442,6 +473,7 @@ if (typeof document !== "undefined") (() => {
     errors.clear();
     buttons();
     log({ python: "Python", ros2: "ROS 2", blocks: "블록" }[language] + " 그림 코드 실행을 시작합니다.");
+    if (wipedOld) log("앞 그림은 지웠어요. 다 그린 뒤 '이전 그림'으로 되살릴 수 있어요. 이어 그리려면 '이전 그림 위에 이어 그리기'를 켜세요.");
     try {
       st.worker = new Worker("./control-worker.js");
       st.worker.onmessage = event => {
@@ -464,6 +496,7 @@ if (typeof document !== "undefined") (() => {
 
   // saves the drawing (paper and lines, without the grid and robot) as a PNG
   function savePicture() {
+    if (st.inked <= 0) { log("아직 그린 선이 없어서 저장할 그림이 없어요.", "error"); return; }
     const out = document.createElement("canvas");
     out.width = paper.width;
     out.height = paper.height;
@@ -497,7 +530,12 @@ if (typeof document !== "undefined") (() => {
 
   $("drawRun").addEventListener("click", run);
   $("drawStop").addEventListener("click", () => stop(true));
-  $("drawReset").addEventListener("click", () => { reset(); log("종이를 비우고 로봇을 가운데로 옮겼어요."); });
+  $("drawReset").addEventListener("click", () => {
+    const wasRunning = st.running, hadInk = st.inked > 0;
+    reset();
+    log((wasRunning ? "실행을 멈췄어요. " : "") + "종이를 비우고 로봇을 가운데로 옮겼어요." + (hadInk ? " '이전 그림'으로 되살릴 수 있어요." : ""));
+  });
+  $("drawUndo").addEventListener("click", restorePicture);
   $("drawSave").addEventListener("click", savePicture);
   $("drawExample").addEventListener("click", loadExample);
   $("drawClear").addEventListener("click", () => { $("drawOutput").innerHTML = '<div class="log muted"><time>--:--</time><span>로그를 지웠어요.</span></div>'; });
@@ -693,6 +731,7 @@ if (typeof document !== "undefined") (() => {
   refreshWorkspace();
   EditorTools.persist({ lab: "draw", editor: codeEditor, select: langSelect, workspace, drafts, addBlock: name => addPiece(name), refreshBlocks: refreshWorkspace, applyLanguage: updateLanguage });
   EditorTools.mobileRun($("drawExample").parentElement, $("drawRun"), $("drawStop"));
+  EditorTools.lockWhileRunning($("drawStop"), [langSelect, $("drawExample")]);
   const errors = EditorTools.errorBox({ editor: codeEditor, nums: $("drawNums"), workspace, foot: $("drawExample").parentElement, select: langSelect, status: $("drawEditorStatus") });
 
   reset();

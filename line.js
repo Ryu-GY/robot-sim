@@ -512,7 +512,7 @@
 
   $("lineRun").addEventListener("click", run);
   $("lineStop").addEventListener("click", () => stop(true));
-  $("lineReset").addEventListener("click", () => { reset(true); st.latestRun = null; submitButton.disabled = true; log("새 트랙을 만들었어요."); });
+  $("lineReset").addEventListener("click", () => { const wasRunning = st.running; reset(true); st.latestRun = null; submitButton.disabled = true; log((wasRunning ? "실행을 멈추고 " : "") + "새 트랙을 만들었어요."); });
   $("lineExample").addEventListener("click", loadExample);
   $("lineClear").addEventListener("click", () => { $("lineOutput").innerHTML = '<div class="log muted"><time>--:--</time><span>로그를 지웠어요.</span></div>'; });
   codeEditor.addEventListener("input", lines);
@@ -852,6 +852,7 @@
   refreshWorkspace();
   EditorTools.persist({ lab: "line", editor: codeEditor, select: langSelect, workspace, drafts, addBlock: name => addPiece(name), refreshBlocks: refreshWorkspace, applyLanguage: updateLanguage });
   EditorTools.mobileRun($("lineExample").parentElement, $("lineRun"), $("lineStop"));
+  EditorTools.lockWhileRunning($("lineStop"), [langSelect, $("lineExample")]);
   const errors = EditorTools.errorBox({ editor: codeEditor, nums: $("lineNums"), workspace, foot: $("lineExample").parentElement, select: langSelect, status: $("lineEditorStatus"), hint: $("lineHint") });
 
   reset(true);
