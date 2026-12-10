@@ -36,13 +36,15 @@ The Render free web service can spin down when idle. The free Postgres database 
 - **Drawing robot**: a pen robot that leaves a line wherever it goes (`draw.js`), opened from its card.
 - **My page** and **admin**, from the header.
 
-Pages switch through `history.state`. Lab pages also get a hash (`/#drive`, `/#arm`, `/#line`, `/#maze`, `/#draw`), so a lab can be linked or bookmarked and reloading stays on it; the other pages keep the address at `/`.
+Pages switch through `history.state`. Signing in from a lab returns to that lab after the OAuth round trip. Lab pages also get a hash (`/#drive`, `/#arm`, `/#line`, `/#maze`, `/#draw`), so a lab can be linked or bookmarked and reloading stays on it; the other pages keep the address at `/`.
 
 `editor-tools.js` holds the editor helpers every lab shares:
 
 - Code (per language), the chosen language, and the blocks are saved in `localStorage` (`roboscript-code-<lab>`) as you type and come back after a reload.
 - **예제 불러오기** asks first when it would replace your own code or blocks. The code example goes in as one edit, so Ctrl+Z brings your code back.
 - Each placed block has ↑ / ↓ buttons, so blocks can be reordered without drag and drop (touch screens).
+- A run's error is shown right under the editor, with the failing line number (or the failing block) marked in red. Typing clears it; a language change or an example also puts the editor badge back to READY and closes the AI tip box.
+- When the code panel is narrower than 620 px (most laptop screens and phones), the block editor stacks the palette above the workspace.
 - On narrow or touch screens, a **▶ 실행** / **■ 정지** button sits under the editor in place of the Ctrl+Enter hint and scrolls up to the simulation when a run starts.
 
 ## Robot arm lab
@@ -121,7 +123,7 @@ All three examples use the right-hand rule and get out of every maze, usually in
 
 ## Drawing robot lab
 
-A free-drawing lab in the style of turtle graphics: the robot carries a pen and leaves a line wherever it moves while the pen is down. There is no mission, time trial, or leaderboard. The paper is the 900 × 540 canvas with a 50 px grid; the robot starts at (450, 270) facing right. **새 종이** clears the paper, **이전 그림 위에 이어 그리기** keeps the old lines for the next run, and **그림 저장** downloads the lines on the paper (without the grid and robot) as a 1800 × 1080 PNG. Runs stop after 120 seconds; whatever was drawn stays.
+A free-drawing lab in the style of turtle graphics: the robot carries a pen and leaves a line wherever it moves while the pen is down. There is no mission, time trial, or leaderboard. The paper is the 900 × 540 canvas with a 50 px grid; the robot starts at (450, 270) facing right. `pen.color()` also takes common Korean color names such as "빨강" or "하늘색". **새 종이** clears the paper, **이전 그림 위에 이어 그리기** keeps the old lines for the next run, and **그림 저장** downloads the lines on the paper (without the grid and robot) as a 1800 × 1080 PNG. Runs stop after 120 seconds; whatever was drawn stays.
 
 Python mode (`pen`):
 

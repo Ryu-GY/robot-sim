@@ -129,5 +129,49 @@
     foot.prepend(button);
   }
 
-  window.EditorTools = { persist, replaceCode, confirmCode, confirmBlocks, markExample, moveButtons, mobileRun, serializeBlocks };
+  // The last run's error shown right under the editor, with the failing line number (or block) marked.
+  // reset() also puts the editor badge back to READY and closes the AI tip box; it runs on a language change.
+  function errorBox(options) {
+    const { editor, nums, workspace, foot, select, status, hint } = options;
+    const box = document.createElement("div");
+    box.className = "editor-error";
+    box.hidden = true;
+    box.setAttribute("role", "alert");
+    foot.parentNode.insertBefore(box, foot);
+    const clear = () => {
+      box.hidden = true;
+      box.textContent = "";
+      nums.querySelectorAll(".err-line").forEach(el => el.classList.remove("err-line"));
+      if (workspace) workspace.querySelectorAll(".block-error").forEach(el => el.classList.remove("block-error"));
+    };
+    const reset = () => {
+      clear();
+      if (status && status.textContent === "ERROR") status.textContent = "READY";
+      if (hint && hint.dataset.state !== "loading") hint.hidden = true;
+    };
+    function show(message) {
+      clear();
+      box.textContent = message;
+      box.hidden = false;
+      const line = /^(\d+)행/.exec(message);
+      if (line && editor.offsetParent) {
+        const n = Number(line[1]);
+        const mark = nums.children[n - 1];
+        if (mark) mark.classList.add("err-line");
+        const height = parseFloat(getComputedStyle(editor).lineHeight) || 20;
+        if ((n - 1) * height < editor.scrollTop || n * height > editor.scrollTop + editor.clientHeight) editor.scrollTop = Math.max(0, (n - 3) * height);
+      }
+      const block = /^(\d+)번째 블록/.exec(message);
+      if (block && workspace) {
+        const piece = workspace.querySelectorAll(".block-piece")[Number(block[1]) - 1];
+        if (piece) { piece.classList.add("block-error"); piece.scrollIntoView({ block: "nearest" }); }
+      }
+    }
+    editor.addEventListener("input", clear);
+    if (workspace) { workspace.addEventListener("input", clear); workspace.addEventListener("change", clear); }
+    if (select) select.addEventListener("change", reset);
+    return { show, clear, reset };
+  }
+
+  window.EditorTools = { persist, replaceCode, confirmCode, confirmBlocks, markExample, moveButtons, mobileRun, serializeBlocks, errorBox };
 })();

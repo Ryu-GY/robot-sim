@@ -122,10 +122,10 @@ function command(msg){const reply=(result,error)=>s.worker&&s.worker.postMessage
  s.motionStartPose=s.walkBlendFrom&&s.walkBlendAge<.14?s.walkBlendFrom:{angle:s.a,column:0};s.walkBlendFrom=null;s.walkBlendAge=0;s.walkTime=0;s.motionAge=0;s.motion={kind:msg.name==="turn"?"turn":"move",left:Math.abs(v),dir:Math.sign(v),done:r=>reply(r,r&&r.error)}
 }
 function onMessage(e){const m=e.data;if(m.type==="log"){log(m.message);return}if(m.type==="command"){try{command(m)}catch(err){s.worker&&s.worker.postMessage({type:"result",id:m.id,error:err.message})}return}if(m.type==="done"){finish("done");return}if(m.type==="error")finish("error",m.message)}
-function finish(kind,error){afterRunPending=true;clearTimeout(s.watchdog);if(s.worker)s.worker.terminate();s.worker=null;s.running=false;if(kind==="error"){status("오류 발생","error");log(error||"코드 실행 오류","error")}else{if(Math.hypot(s.x-GOAL.x,s.y-GOAL.y)<GOAL.r+R)s.reached=true;status(s.reached?"목표 도착":"실행 완료",s.reached?"ok":"");log(s.reached?"미션 성공 · 목표에 도착했습니다.":"코드 실행이 끝났습니다.",s.reached?"ok":"")}buttons();metrics();if(afterRunPending){afterRunPending=false;afterRun(kind==="error"?"error":"done",error)}}
+function finish(kind,error){afterRunPending=true;clearTimeout(s.watchdog);if(s.worker)s.worker.terminate();s.worker=null;s.running=false;if(kind==="error"){status("오류 발생","error");log(error||"코드 실행 오류","error");driveErrors.show(error||"코드 실행 오류")}else{if(Math.hypot(s.x-GOAL.x,s.y-GOAL.y)<GOAL.r+R)s.reached=true;status(s.reached?"목표 도착":"실행 완료",s.reached?"ok":"");log(s.reached?"미션 성공 · 목표에 도착했습니다.":"코드 실행이 끝났습니다.",s.reached?"ok":"")}buttons();metrics();if(afterRunPending){afterRunPending=false;afterRun(kind==="error"?"error":"done",error)}}
 function stop(){clearTimeout(s.watchdog);if(s.motion){s.walkBlendFrom={angle:s.a,column:walkColumn()};s.walkBlendAge=0}s.motion=null;s.walkTime=0;s.motionAge=0;s.motionStartPose=null;if(s.worker)s.worker.terminate();s.worker=null;s.running=false;status("중지됨");buttons();log("실행을 중지했습니다.","error")}
 function getBlockCommands(){return Array.from($("blocksWorkspace").querySelectorAll(".block-piece")).map(block=>{const name=block.dataset.name;const input=block.querySelector("input");const direction=block.querySelector("[data-direction]");if(["else","end","untilGoal"].includes(name))return{name};if(name==="ifNear")return{name,value:Number(input.value),sensor:Number(block.querySelector("[data-sensor]").value)};if(name==="repeat")return{name,value:Number(input.value)};let value=name==="scan"?undefined:name==="log"?input.value:Number(input.value);if(direction)value*=Number(direction.value);if(name==="wait")value*=1000;return{name:name,value:value}})}
-function run(){if(s.running)return;const language=$("language").value;const source=$("code").value.trim();const blocks=language==="blocks"?getBlockCommands():undefined;if(language!=="blocks"&&!source){log("실행할 코드를 입력하거나 '예제 불러오기'를 눌러 주세요.","error");return}if(language==="blocks"&&!blocks.length){log("작업 공간에 블록을 놓거나 '예제 불러오기'를 눌러 주세요.","error");return}s.language=language;s.running=true;status("실행 중","running");buttons();log(LANGUAGE_INFO[language].label+" 코드 실행을 시작합니다.");try{s.worker=new Worker("./control-worker.js");s.worker.onmessage=onMessage;s.worker.onerror=e=>finish("error",e.message);s.worker.postMessage({type:"run",language:language,code:source,blocks:blocks});s.watchdog=setTimeout(()=>{if(s.running){stop();log("60초 제한으로 자동 중지했습니다.","error");afterRun("timeout")}},60000)}catch(e){finish("error",e.message)}}
+function run(){if(s.running)return;const language=$("language").value;const source=$("code").value.trim();const blocks=language==="blocks"?getBlockCommands():undefined;if(language!=="blocks"&&!source){log("실행할 코드를 입력하거나 '예제 불러오기'를 눌러 주세요.","error");return}if(language==="blocks"&&!blocks.length){log("작업 공간에 블록을 놓거나 '예제 불러오기'를 눌러 주세요.","error");return}s.language=language;s.running=true;status("실행 중","running");driveErrors.clear();buttons();log(LANGUAGE_INFO[language].label+" 코드 실행을 시작합니다.");try{s.worker=new Worker("./control-worker.js");s.worker.onmessage=onMessage;s.worker.onerror=e=>finish("error",e.message);s.worker.postMessage({type:"run",language:language,code:source,blocks:blocks});s.watchdog=setTimeout(()=>{if(s.running){stop();log("60초 제한으로 자동 중지했습니다.","error");afterRun("timeout")}},60000)}catch(e){finish("error",e.message)}}
 function reset(){if(s.running)stop();Object.assign(s,{x:START.x,y:START.y,a:0,trail:[{x:START.x,y:START.y}],scan:[],distance:0,time:0,scoredTime:0,walkTime:0,motionAge:0,motionStartPose:null,walkBlendFrom:null,walkBlendAge:0,hits:0,driveContact:false,reached:false,motion:null});status("대기 중");metrics();draw();log("시뮬레이터를 초기화했습니다.")}
 function tick(t){if(!s.last)s.last=t;const dt=Math.min((t-s.last)/1000,.05);s.last=t;if(s.walkBlendFrom&&!s.motion){s.walkBlendAge+=dt;if(s.walkBlendAge>=.14)s.walkBlendFrom=null}if(s.running){s.time+=dt;s.scoredTime+=dt*(s.motion?s.speed:1);if(s.motion){s.walkTime+=dt*s.speed;s.motionAge+=dt}const m=s.motion;if(m){if(m.kind==="move"){const d=Math.min(m.left,125*s.speed*dt),a=s.a*Math.PI/180,x=s.x+Math.cos(a)*d*m.dir,y=s.y+Math.sin(a)*d*m.dir;if(collide(x,y)){s.hits++;metrics();log("충돌 감지 · 이동 중단","error");finishMotion({error:"벽에 부딪혀서 멈췄어요. 거리 센서로 앞을 먼저 확인해 보세요."})}else{s.x=x;s.y=y;s.distance+=d;m.left-=d;const p=s.trail[s.trail.length-1];if(Math.hypot(p.x-x,p.y-y)>4)s.trail.push({x:x,y:y});if(m.left<=.01)finishMotion({ok:true})}}else if(m.kind==="drive"){const e=Math.min(m.left,s.speed*dt);m.left-=e;if(m.w)s.a=((s.a-m.w*e*180/Math.PI)%360+360)%360;if(m.v){const d=m.v*e,a=s.a*Math.PI/180,x=s.x+Math.cos(a)*d,y=s.y+Math.sin(a)*d;if(collide(x,y)){if(!s.driveContact){s.driveContact=true;s.hits++;metrics();log("충돌 감지 · 벽에 막혔어요","error")}}else{s.driveContact=false;s.x=x;s.y=y;s.distance+=Math.abs(d);const p=s.trail[s.trail.length-1];if(Math.hypot(p.x-x,p.y-y)>4)s.trail.push({x:x,y:y})}}if(m.left<=1e-4)finishMotion({ok:true})}else{const d=Math.min(m.left,110*s.speed*dt);s.a=(s.a+d*m.dir+360)%360;m.left-=d;if(m.left<=.01)finishMotion({ok:true})}}
  if(!s.reached&&Math.hypot(s.x-GOAL.x,s.y-GOAL.y)<GOAL.r+R){s.reached=true;log("목표 지점에 도착했습니다.","ok")}metrics()}draw();requestAnimationFrame(tick)}
@@ -198,10 +198,11 @@ function updateEditorLanguage(){if(s.language&&s.language!=="blocks")codeDrafts[
 languageSelect.addEventListener("change",updateEditorLanguage);
 $("clearBlocks").addEventListener("click",()=>{blocksWorkspace.querySelectorAll(".block-piece").forEach(block=>block.remove());updateBlockHint()});
 
-$("run").onclick=run;$("stop").onclick=stop;$("reset").onclick=reset;$("example").onclick=()=>{if(loadExample()!==false)log("예제 코드를 불러왔습니다.")};$("clear").onclick=()=>{$("output").innerHTML='<div class="log muted"><time>--:--</time><span>로그를 지웠습니다.</span></div>'};
+$("run").onclick=run;$("stop").onclick=stop;$("reset").onclick=reset;$("example").onclick=()=>{if(loadExample()!==false){driveErrors.reset();log("예제 코드를 불러왔습니다.")}};$("clear").onclick=()=>{$("output").innerHTML='<div class="log muted"><time>--:--</time><span>로그를 지웠습니다.</span></div>'};
 updateEditorLanguage();
 EditorTools.persist({lab:"drive",editor:codeEditor,select:languageSelect,workspace:blocksWorkspace,drafts:codeDrafts,addBlock:name=>addBlock(name),refreshBlocks:updateBlockHint,applyLanguage:updateEditorLanguage});
 EditorTools.mobileRun($("example").parentElement,$("run"),$("stop"));
+const driveErrors=EditorTools.errorBox({editor:codeEditor,nums:$("nums"),workspace:blocksWorkspace,foot:$("example").parentElement,select:languageSelect,status:$("editorStatus"),hint:document.getElementById("aiHint")});
 $("speed").oninput=e=>{s.speed=Number(e.target.value);$("speedLabel").textContent=s.speed.toFixed(1)+"x"};
 window.addEventListener("resize",resize);
 const themeToggle=$("themeToggle");
@@ -293,6 +294,7 @@ async function initializeAuth() {
   } else if (params.has("login")) {
     log("로그인했습니다. 실행 기록을 제출할 수 있습니다.", "ok");
     if (currentUser && !currentUser.nicknameConfigured) openMypage(true);
+    else routeFromLocation();
   } else if (currentPage() !== "home") {
     routeFromLocation();
   }
@@ -360,6 +362,12 @@ function openLab(lab) {
 }
 document.querySelector("[data-scroll-labs]").addEventListener("click", () => document.getElementById("labs").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
 document.querySelectorAll("[data-open-lab]").forEach(button => button.addEventListener("click", () => openLab(button.dataset.openLab)));
+// After signing in, the API sends the browser back to /?login=…; return to the lab that started the sign-in.
+try {
+  const back = sessionStorage.getItem("roboscript-return");
+  sessionStorage.removeItem("roboscript-return");
+  if (LAB_PAGES.includes(back) && /[?&](login|auth)=/.test(location.search) && !location.hash) history.replaceState({ page: back }, "", location.pathname + location.search + "#" + back);
+} catch (_) {}
 // /#maze opens that lab. Old bookmarks such as /#mypage still open the page once, then the hash is dropped.
 if (LAB_PAGES.includes(location.hash.slice(1))) history.replaceState({ page: location.hash.slice(1) }, "", location.pathname + location.search + location.hash);
 else if (location.hash === "#mypage" || location.hash === "#admin") history.replaceState({ page: location.hash.slice(1) }, "", location.pathname + location.search);
@@ -534,6 +542,7 @@ document.getElementById("profileForm").addEventListener("submit", async event =>
 
 document.getElementById("closeLogin").addEventListener("click", () => loginDialog.close());
 providerButtons.forEach(button => button.addEventListener("click", () => {
+  try { sessionStorage.setItem("roboscript-return", currentPage()); } catch (_) {}
   location.assign(API_BASE + "/auth/" + button.dataset.provider);
 }));
 
@@ -601,7 +610,7 @@ function renderHistory(entries) {
 function lockLeaderboard() {
   board.querySelector(".lb-input").hidden = true;
   submitButton.hidden = true;
-  emptyList(historyList, "개인 실행 기록을 보려면 로그인해 주세요.");
+  emptyList(historyList, "로그인하면 성공 기록을 리더보드에 올리고, 내 실행 기록도 여기서 볼 수 있어요.");
 }
 
 async function refreshLeaderboard() {
@@ -717,7 +726,7 @@ aiHintLogin.addEventListener("click", () => {
 function offerAiHint(kind, error) {
   if (currentUser && !aiHintsEnabled) return;
   offeredHint = [kind === "done" ? "incomplete" : kind, error];
-  showAiHint("offer", "이번 실행은 목표에 닿지 못했어요. 막혔다면 AI에게 원인을 물어볼 수 있어요.");
+  showAiHint("offer", (kind === "error" ? "코드를 실행하다 오류가 났어요. 오류 내용은 편집기 바로 아래에 있어요." : kind === "timeout" ? "시간 제한 안에 끝나지 않았어요." : "이번 실행은 목표에 닿지 못했어요.") + " 막혔다면 AI에게 원인을 물어볼 수 있어요.");
 }
 
 function showAiHint(state, text, meta = "") {
@@ -738,6 +747,7 @@ function afterRun(kind, error) {
     failStreak = 0;
     lastHintKey = "";
     aiHint.hidden = true;
+    if (!currentUser) log("로그인하면 이 기록을 리더보드에 올릴 수 있어요.");
     return;
   }
   failStreak += 1;

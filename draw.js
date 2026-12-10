@@ -274,6 +274,13 @@ if (typeof document !== "undefined") (() => {
     metrics();
   }
 
+  // Korean color names accepted by pen.color(), e.g. "빨강" or "빨간색".
+  const KOREAN_COLORS = {
+    빨강: "red", 빨간: "red", 빨간색: "red", 주황: "orange", 노랑: "gold", 노란: "gold", 노란색: "gold",
+    초록: "green", 초록색: "green", 연두: "yellowgreen", 파랑: "blue", 파란: "blue", 파란색: "blue", 하늘: "skyblue",
+    남색: "navy", 남: "navy", 보라: "purple", 분홍: "hotpink", 검정: "black", 검은: "black", 검은색: "black",
+    하양: "white", 흰: "white", 흰색: "white", 회색: "gray", 회: "gray", 갈색: "saddlebrown", 갈: "saddlebrown"
+  };
   function command(msg) {
     const reply = result => st.worker && st.worker.postMessage({ type: "result", id: msg.id, result });
     const args = msg.args || [];
@@ -309,8 +316,9 @@ if (typeof document !== "undefined") (() => {
         const [down, color, width] = args;
         if (typeof down === "boolean") st.pen.down = down;
         if (color !== undefined && color !== null) {
-          const text = String(color).trim();
-          if (!text || !CSS.supports("color", text)) throw new Error("'" + text + "'은(는) 알 수 없는 색이에요. \"red\"나 \"#ff8800\"처럼 써 주세요.");
+          const raw = String(color).trim();
+          const text = KOREAN_COLORS[raw] || KOREAN_COLORS[raw.replace(/색$/, "")] || raw;
+          if (!text || !CSS.supports("color", text)) throw new Error("'" + raw + "'은(는) 알 수 없는 색이에요. \"빨강\", \"red\", \"#ff8800\"처럼 써 주세요.");
           st.pen.color = text;
         }
         if (width !== undefined && width !== null) st.pen.width = num(width, "펜 굵기", 1, 40);
@@ -397,6 +405,7 @@ if (typeof document !== "undefined") (() => {
     if (kind === "error") {
       setStatus("오류 발생", "error");
       log(error || "코드 실행 오류", "error");
+      errors.show(error || "코드 실행 오류");
     } else {
       setStatus("완성", "ok");
       log("그림을 다 그렸어요 · 선 " + Math.round(st.inked).toLocaleString() + "px, " + clock(st.time), "ok");
@@ -430,6 +439,7 @@ if (typeof document !== "undefined") (() => {
     st.language = language;
     st.running = true;
     setStatus("그리는 중", "running");
+    errors.clear();
     buttons();
     log({ python: "Python", ros2: "ROS 2", blocks: "블록" }[language] + " 그림 코드 실행을 시작합니다.");
     try {
@@ -674,6 +684,7 @@ if (typeof document !== "undefined") (() => {
       EditorTools.replaceCode(codeEditor, EXAMPLES[st.language]);
       drafts[st.language] = codeEditor.value;
     }
+    errors.reset();
     log("예제를 불러왔어요.");
   }
 
@@ -682,6 +693,7 @@ if (typeof document !== "undefined") (() => {
   refreshWorkspace();
   EditorTools.persist({ lab: "draw", editor: codeEditor, select: langSelect, workspace, drafts, addBlock: name => addPiece(name), refreshBlocks: refreshWorkspace, applyLanguage: updateLanguage });
   EditorTools.mobileRun($("drawExample").parentElement, $("drawRun"), $("drawStop"));
+  const errors = EditorTools.errorBox({ editor: codeEditor, nums: $("drawNums"), workspace, foot: $("drawExample").parentElement, select: langSelect, status: $("drawEditorStatus") });
 
   reset();
   lines();

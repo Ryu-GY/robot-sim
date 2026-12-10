@@ -475,6 +475,7 @@ if (typeof document !== "undefined") (() => {
     if (kind === "error") {
       setStatus("오류 발생", "error");
       log(error || "코드 실행 오류", "error");
+      errors.show(error || "코드 실행 오류");
     } else if (st.run.done) {
       setStatus("미션 성공", "ok");
       log("미션 성공 · " + clock(st.run.time) + " 만에 미로를 빠져나왔어요.", "ok");
@@ -514,6 +515,7 @@ if (typeof document !== "undefined") (() => {
     submitButton.disabled = true;
     st.running = true;
     setStatus("실행 중", "running");
+    errors.clear();
     buttons();
     log({ python: "Python", ros2: "ROS 2", blocks: "블록" }[language] + " 미로 탐색 코드 실행을 시작합니다.");
     try {
@@ -734,6 +736,7 @@ if (typeof document !== "undefined") (() => {
       EditorTools.replaceCode(codeEditor, EXAMPLES[st.language]);
       drafts[st.language] = codeEditor.value;
     }
+    errors.reset();
     log("예제를 불러왔어요.");
   }
 
@@ -786,7 +789,7 @@ if (typeof document !== "undefined") (() => {
       if (!response.ok) throw new Error("API unavailable");
       renderBoard((await response.json()).entries || []);
     } catch (_) { emptyRow(lbList, "기록 서버에 연결할 수 없어요."); }
-    if (!signedIn) return emptyRow(historyList, "개인 실행 기록을 보려면 로그인해 주세요.");
+    if (!signedIn) return emptyRow(historyList, "로그인하면 성공 기록을 리더보드에 올리고, 내 실행 기록도 여기서 볼 수 있어요.");
     try {
       const response = await fetch(apiBase() + "/runs?limit=5&lab=maze");
       if (!response.ok) throw new Error("API unavailable");
@@ -830,7 +833,7 @@ if (typeof document !== "undefined") (() => {
   function offerHint(kind, error) {
     if (user() && typeof aiHintsEnabled !== "undefined" && !aiHintsEnabled) return;
     offered = [kind === "done" ? "incomplete" : kind, error];
-    showHint("offer", "이번 실행은 목표에 닿지 못했어요. 막혔다면 AI에게 원인을 물어볼 수 있어요.");
+    showHint("offer", (kind === "error" ? "코드를 실행하다 오류가 났어요. 오류 내용은 편집기 바로 아래에 있어요." : kind === "timeout" ? "시간 제한 안에 끝나지 않았어요." : "이번 실행은 목표에 닿지 못했어요.") + " 막혔다면 AI에게 원인을 물어볼 수 있어요.");
   }
   function showHint(kind, text, meta = "") {
     hintBox.hidden = false;
@@ -868,7 +871,7 @@ if (typeof document !== "undefined") (() => {
     }
   }
   function afterRun(kind, error) {
-    if (kind === "done" && st.run.done) { failStreak = 0; lastHintKey = ""; hintBox.hidden = true; return; }
+    if (kind === "done" && st.run.done) { failStreak = 0; lastHintKey = ""; hintBox.hidden = true; if (!user()) log("로그인하면 이 기록을 리더보드에 올릴 수 있어요."); return; }
     failStreak += 1;
     if (failStreak < 3) { offerHint(kind, error); return; }
     const key = signature();
@@ -889,6 +892,7 @@ if (typeof document !== "undefined") (() => {
   refreshWorkspace();
   EditorTools.persist({ lab: "maze", editor: codeEditor, select: langSelect, workspace, drafts, addBlock: name => addPiece(name), refreshBlocks: refreshWorkspace, applyLanguage: updateLanguage });
   EditorTools.mobileRun($("mazeExample").parentElement, $("mazeRun"), $("mazeStop"));
+  const errors = EditorTools.errorBox({ editor: codeEditor, nums: $("mazeNums"), workspace, foot: $("mazeExample").parentElement, select: langSelect, status: $("mazeEditorStatus"), hint: $("mazeHint") });
 
   reset(true);
   lines();

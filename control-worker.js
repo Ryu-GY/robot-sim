@@ -1466,7 +1466,7 @@ async function runProgram(source, robot, language, lab) {
     const known = [];
     for (let current = scope; current; current = current.parent) known.push(...current.vars.keys());
     const guess = closestName(name, known.concat(Array.from(builtins.keys())));
-    throw typedError("NameError", line, "'" + name + "'이(가) 정의되지 않았어요." + (guess ? " 혹시 '" + guess + "'를 쓰려고 했나요?" : ""));
+    throw typedError("NameError", line, "'" + name + "'이(가) 정의되지 않았어요." + (guess ? " 혹시 '" + guess + "'을(를) 쓰려고 했나요?" : ""));
   };
   const setVar = (scope, name, value) => {
     if (scope.globalNames && scope.globalNames.has(name)) globals.vars.set(name, value);
@@ -1688,7 +1688,7 @@ async function runProgram(source, robot, language, lab) {
     if (isPlainObject(target) && Object.prototype.hasOwnProperty.call(target, name)) return target[name];
     const apiName = new Map([[robotApi, "robot"], [armApi, "arm"], [lineApi, "line"], [mazeApi, "maze"], [drawApi, "pen"]]).get(target);
     const guess = isPlainObject(target) ? closestName(name, Object.keys(target)) : "";
-    throw typedError("AttributeError", line, (apiName || "이 객체") + "에는 '" + name + "'이(가) 없어요." + (guess ? " 혹시 '" + guess + "'를 쓰려고 했나요?" : ""));
+    throw typedError("AttributeError", line, (apiName || "이 객체") + "에는 '" + name + "'이(가) 없어요." + (guess ? " 혹시 '" + guess + "'을(를) 쓰려고 했나요?" : ""));
   }
 
   async function call(fn, args, kwargs, line) {
